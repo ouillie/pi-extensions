@@ -14,11 +14,12 @@ import {
   decodeKittyPrintable,
   matchesKey,
   parseKey,
-  sliceByColumn,
   truncateToWidth,
-  visibleWidth,
   type EditorTheme,
+  type SelectList,
   type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
 } from '@earendil-works/pi-tui';
 
 /** Mirror the hard-coded 500ms ceiling Pi uses for the double-click latency. */
@@ -32,121 +33,140 @@ function hasNvim() {
 type Mode = 'NORMAL' | 'INSERT' | 'VISUAL' | 'LINE' | 'BLOCK';
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
 type WarningLogger = (message: string) => void;
-type VisualSelection = {
-  kind: 'char' | 'line' | 'block';
-  startLine: number;
-  startCol: number;
-  endLine: number;
-  endCol: number;
-};
+type Cell = readonly [text: string, highlight: number];
+type Highlight = { ansi: string; endOfBuffer: boolean };
 
-/** Remove Pi's reverse-video software cursor from a rendered line. */
-function stripCursorHighlight(line: string): string {
-  // eslint-disable-next-line no-control-regex
-  return line.replace(/\x1b\[7m([\s\S]*)\x1b\[0m/g, '$1');
-}
+/** A single Neovim UI grid, with no knowledge of buffer lines or selections. */
+export class NvimGrid {
+  private cells: Cell[][] = [];
+  private highlights = new Map<number, Highlight>();
+  private cursor = [0, 0];
+  private busy = false;
+  private hiddenAbove = 0;
+  private hiddenBelow = 0;
+  // Publish only complete frames; RPC notifications can split a redraw across batches.
+  frame = {
+    cells: [] as Cell[][],
+    highlights: new Map<number, Highlight>(),
+    cursor: [0, 0], busy: false, hiddenAbove: 0, hiddenBelow: 0,
+  };
 
-function highlightVisibleRange(
-  line: string,
-  startCol: number,
-  endCol: number,
-): string {
-  const width = visibleWidth(line);
-  const start = Math.max(0, Math.min(startCol, width));
-  const end = Math.max(start, Math.min(endCol, width));
-  if (start === end) return line;
+  update(events: [string, ...unknown[][]][]): boolean {
+    let flushed = false;
+    for (const [event, ...calls] of events) {
+      for (const args of calls) {
+        switch (event) {
+          case 'grid_resize': {
+            const [, width, height] = args as number[];
+            this.cells = Array.from({ length: height! }, () =>
+              Array.from({ length: width! }, (): Cell => [' ', 0]));
+            break;
+          }
+          case 'grid_clear':
+            this.cells = this.cells.map(row => row.map((): Cell => [' ', 0]));
+            break;
+          case 'grid_line': {
+            const [, row, start, cells] = args as [number, number, number,
+              [string, number?, number?][]];
+            let col = start;
+            let highlight = 0;
+            for (const [text, id, repeat = 1] of cells) {
+              highlight = id ?? highlight;
+              for (let i = 0; i < repeat; i++) this.cells[row]![col++] = [text, highlight];
+            }
+            break;
+          }
+          case 'grid_scroll': {
+            const [, top, bottom, left, right, rows, cols] = args as number[];
+            const old = this.cells.map(row => row.slice());
+            for (let row = top!; row < bottom!; row++) {
+              for (let col = left!; col < right!; col++) {
+                const sourceRow = row + rows!;
+                const sourceCol = col + cols!;
+                if (sourceRow >= top! && sourceRow < bottom! &&
+                    sourceCol >= left! && sourceCol < right!) {
+                  this.cells[row]![col] = old[sourceRow]![sourceCol]!;
+                }
+              }
+            }
+            break;
+          }
+          case 'hl_attr_define': {
+            const [id, attrs, , info] = args as [number,
+              Record<string, number | boolean>, unknown, { ui_name?: string }[]];
+            const codes = ['0'];
+            for (const [name, code] of Object.entries({
+              bold: 1, italic: 3, underline: 4, reverse: 7, strikethrough: 9,
+            })) if (attrs[name]) codes.push(String(code));
+            for (const [name, code] of [['foreground', 38], ['background', 48]] as const) {
+              const color = attrs[name];
+              if (typeof color === 'number' && color >= 0)
+                codes.push(`${code};2;${color >> 16 & 255};${color >> 8 & 255};${color & 255}`);
+            }
+            this.highlights.set(id, {
+              ansi: `\x1b[${codes.join(';')}m`,
+              endOfBuffer: info.some(item => item.ui_name === 'EndOfBuffer'),
+            });
+            break;
+          }
+          case 'win_viewport': {
+            const [, , top, bottom, , , count] = args as number[];
+            this.hiddenAbove = top!;
+            this.hiddenBelow = Math.max(0, count! - bottom!);
+            break;
+          }
+          case 'grid_cursor_goto':
+            this.cursor = (args as number[]).slice(1, 3);
+            break;
+          case 'busy_start': this.busy = true; break;
+          case 'busy_stop': this.busy = false; break;
+          case 'flush': {
+            // Trim Neovim's filler, not whitespace: real trailing blank lines must remain.
+            const end = this.cells.findIndex(row =>
+              row.every(([, id]) => this.highlights.get(id)?.endOfBuffer));
+            this.frame = {
+              cells: this.cells.slice(0, end < 0 ? undefined : end).map(row => row.slice()),
+              highlights: new Map(this.highlights),
+              cursor: this.cursor, busy: this.busy,
+              hiddenAbove: this.hiddenAbove, hiddenBelow: this.hiddenBelow,
+            };
+            flushed = true;
+            break;
+          }
+        }
+      }
+    }
+    return flushed;
+  }
 
-  const markerIndex = line.indexOf(CURSOR_MARKER);
-  const markerCol =
-    markerIndex === -1 ? 0 : visibleWidth(line.slice(0, markerIndex));
-  if (markerIndex !== -1) line = line.replace(CURSOR_MARKER, '');
+  /** Neovim's minimum width is 12; narrower components crop around its cursor. */
+  leftColumn(width: number): number {
+    return Math.max(0, this.frame.cursor[1]! - width + 1);
+  }
 
-  const highlighted = `${sliceByColumn(line, 0, start)}\x1b[7m${sliceByColumn(line, start, end - start)}\x1b[27m${sliceByColumn(line, end, width - end)}`;
-  if (markerIndex === -1) return highlighted;
-  return `${sliceByColumn(highlighted, 0, markerCol)}${CURSOR_MARKER}${sliceByColumn(highlighted, markerCol, width - markerCol)}`;
+  render(width: number, focused: boolean): string[] {
+    const { cells, highlights, cursor: [cursorRow, cursorCol], busy } = this.frame;
+    const left = this.leftColumn(width);
+    return cells.map((row, y) => {
+      let line = '';
+      let prior = -1;
+      for (let x = left; x < left + width; x++) {
+        const [text, id] = row[x] ?? [' ', 0];
+        if (id !== prior) line += highlights.get(id)?.ansi ?? '\x1b[0m';
+        if (focused && !busy && y === cursorRow && x === cursorCol) line += CURSOR_MARKER;
+        // Do not emit half a wide character at either edge of a cropped frame.
+        line += (x === left && text === '') ||
+          (x === left + width - 1 && row[x + 1]?.[0] === '') ? ' ' : text;
+        prior = id;
+      }
+      return line + '\x1b[0m';
+    });
+  }
 }
 
 // Tmux surrounds pasted text with these CSI markers.
 const BRACKETED_PASTE_START = '\x1b[200~';
 const BRACKETED_PASTE_END = '\x1b[201~';
-
-/**
- * Given a (UTF-16) string
- * and the hypothetical offset of a byte in that string if it were UTF-8-encoded,
- * return the index of the UTF-16 code unit corresponding to that UTF-8 byte.
- *
- * Neovim represents column indices as UTF-8 byte offsets, but JS uses UTF-16 strings.
- */
-function utf8ByteOffsetToUtf16Index(text: string, byteOffset: number): number {
-  if (byteOffset <= 0) return 0;
-  let bytes = 0;
-  let utf16 = 0;
-  for (let i = 0; i < text.length;) {
-    const cp = text.codePointAt(i)!;
-    const units = cp > 0xffff ? 2 : 1;
-    const size = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-    bytes += size;
-    utf16 += units;
-    if (byteOffset <= bytes) return utf16;
-    i += units;
-  }
-  return utf16;
-}
-
-/** Convert Neovim's visual state into a compact selection range for rendering. */
-function visualSelectionFromState(
-  mode: Mode,
-  startPos: unknown,
-  cursorPos: unknown,
-  startVirtCol: unknown,
-  cursorVirtCol: unknown,
-): VisualSelection | null {
-  if (mode !== 'VISUAL' && mode !== 'LINE' && mode !== 'BLOCK') return null;
-  if (!Array.isArray(startPos) || !Array.isArray(cursorPos)) return null;
-
-  const startLine = Math.max(0, ((startPos[1] as number | undefined) ?? 1) - 1);
-  const endLine = Math.max(0, ((cursorPos[0] as number | undefined) ?? 1) - 1);
-
-  if (mode === 'LINE') {
-    return {
-      kind: 'line',
-      startLine: Math.min(startLine, endLine),
-      startCol: 0,
-      endLine: Math.max(startLine, endLine),
-      endCol: Number.MAX_SAFE_INTEGER,
-    };
-  }
-
-  const startCol = Math.max(
-    0,
-    Math.min(
-      ((startVirtCol as number | undefined) ?? 1) - 1,
-      ((cursorVirtCol as number | undefined) ?? 1) - 1,
-    ),
-  );
-  const endCol = Math.max(
-    (startVirtCol as number | undefined) ?? 1,
-    (cursorVirtCol as number | undefined) ?? 1,
-  );
-
-  if (mode === 'BLOCK') {
-    return {
-      kind: 'block',
-      startLine: Math.min(startLine, endLine),
-      startCol,
-      endLine: Math.max(startLine, endLine),
-      endCol,
-    };
-  }
-
-  return {
-    kind: 'char',
-    startLine: Math.min(startLine, endLine),
-    startCol,
-    endLine: Math.max(startLine, endLine),
-    endCol,
-  };
-}
 
 class Nvim {
   private process: ChildProcessWithoutNullStreams;
@@ -155,9 +175,13 @@ class Nvim {
   private ready: Promise<void>;
   private warn: WarningLogger;
 
-  constructor(warn: WarningLogger) {
+  readonly grid = new NvimGrid();
+  private redraw: () => void;
+
+  constructor(warn: WarningLogger, redraw: () => void) {
     this.warn = warn;
-    this.process = spawn('nvim', ['--clean', '-n', '--headless', '--embed'], {
+    this.redraw = redraw;
+    this.process = spawn('nvim', ['--clean', '-n', '--embed'], {
       stdio: 'pipe',
     });
     void this.readLoop();
@@ -177,7 +201,12 @@ class Nvim {
   }
 
   private onMsg(msg: unknown) {
-    if (!Array.isArray(msg) || msg[0] !== 1) return;
+    if (!Array.isArray(msg)) return;
+    if (msg[0] === 2 && msg[1] === 'redraw') {
+      if (this.grid.update(msg[2])) this.redraw();
+      return;
+    }
+    if (msg[0] !== 1) return;
     const p = this.pending.get(msg[1]);
     if (!p) return;
     this.pending.delete(msg[1]);
@@ -194,9 +223,15 @@ class Nvim {
   }
 
   async init() {
+    await this.call('nvim_ui_attach', [80, 7, {
+      ext_linegrid: true, ext_hlstate: true, ext_messages: true, ext_termcolors: true,
+    }]);
     await this.call('nvim_command', [
-      'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive',
+      'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
+      'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
+      'wrap linebreak breakindent& showbreak= scrolloff=0',
     ]);
+    await this.call('nvim_command', ['highlight Visual guifg=NONE guibg=NONE gui=reverse']);
     // Disable command-line entry and certain quit, suspend, file, and window-related commands
     // which don't make sense to support in a prompt editor.
     for (const key of [
@@ -217,21 +252,21 @@ class Nvim {
     await this.call('nvim_command', ['startinsert!']);
   }
 
-  async setText(text: string, cursorInsertAtEnd = false) {
+  async setText(text: string, cursor?: { line: number; col: number }) {
     const lines = text.split('\n');
     await this.ready;
     // Cancel any command synchronously waiting for another key by sending Escape
     // before using deferred APIs.
-    if (cursorInsertAtEnd || await this.wouldBlock()) {
+    if (cursor || await this.wouldBlock()) {
       await this.call('nvim_input', ['\x1b']);
     }
     await this.call('nvim_buf_set_lines', [0, 0, -1, true, lines]);
-    if (cursorInsertAtEnd) {
+    if (cursor) {
+      const line = lines[cursor.line] ?? '';
       await this.call('nvim_win_set_cursor', [
-        0,
-        [Math.max(1, lines.length), (lines.at(-1) ?? '').length],
+        0, [cursor.line + 1, Buffer.byteLength(line.slice(0, cursor.col))],
       ]);
-      await this.call('nvim_command', ['startinsert!']);
+      await this.call('nvim_command', [cursor.col < line.length ? 'startinsert' : 'startinsert!']);
     }
   }
 
@@ -278,14 +313,17 @@ class Nvim {
     return this.wouldBlock();
   }
 
-  async resize(width: number): Promise<boolean> {
+  async click(row: number, col: number): Promise<boolean> {
+    await this.ready;
+    for (const action of ['press', 'release'])
+      await this.call('nvim_input_mouse', ['left', action, '', 1, row, col]);
+    return this.wouldBlock();
+  }
+
+  async resize(width: number, height: number): Promise<boolean> {
     await this.ready;
     if (await this.wouldBlock()) return false;
-    await this.call('nvim_set_option_value', [
-      'columns',
-      Math.max(20, width),
-      {},
-    ]);
+    await this.call('nvim_ui_try_resize', [Math.max(12, width), height]);
     return true;
   }
 
@@ -308,14 +346,11 @@ class Nvim {
   }
 
   async snapshot() {
-    const [lines, cur, nvimMode, visualStart, visualVirtCol, cursorVirtCol] =
+    const [lines, cur, nvimMode] =
       await Promise.all([
         this.call('nvim_buf_get_lines', [0, 0, -1, true]),
         this.call('nvim_win_get_cursor', [0]),
         this.call('nvim_get_mode', []),
-        this.call('nvim_eval', ["getpos('v')"]),
-        this.call('nvim_eval', ["virtcol('v')"]),
-        this.call('nvim_eval', ["virtcol('.')"]),
       ]);
     const mode = this.modeLabel((nvimMode as { mode: string }).mode);
     const text = (lines as string[]).join('\n');
@@ -324,13 +359,6 @@ class Nvim {
       line: ((cur as number[])[0] ?? 1) - 1,
       col: (cur as number[])[1] ?? 0,
       mode,
-      selection: visualSelectionFromState(
-        mode,
-        visualStart,
-        cur,
-        visualVirtCol,
-        cursorVirtCol,
-      ),
     };
   }
 
@@ -342,12 +370,11 @@ class Nvim {
 export class NvimEditor extends CustomEditor {
   private mode: Mode = 'INSERT';
   private lastEscapeTime = -Infinity;
-  private selection: VisualSelection | null = null;
   private nvim: Nvim;
   private queue = Promise.resolve();
   // Invalidates a snapshot if Pi replaces the text while the snapshot is pending.
   private snapshotGeneration = 0;
-  private nvimWidth = 0;
+  private nvimSize = '';
   private isPasting = false;
   private nvimPasteBuffer = '';
   private priorShowHardwareCursor: boolean;
@@ -361,8 +388,8 @@ export class NvimEditor extends CustomEditor {
     super(tui, theme, keybindings);
     this.priorShowHardwareCursor = tui.getShowHardwareCursor();
     tui.setShowHardwareCursor(true);
-    this.nvim = new Nvim(warn);
-    void this.enqueue(() => this.nvim.setText(this.getText(), true));
+    this.nvim = new Nvim(warn, () => this.tui.requestRender());
+    void this.enqueue(() => this.nvim.setText(this.getText(), this.getCursor()));
   }
 
   private enqueue(action: () => Promise<unknown>) {
@@ -373,15 +400,21 @@ export class NvimEditor extends CustomEditor {
     return this.queue;
   }
 
-  private syncText(text: string, cursorInsertAtEnd = false) {
+  private syncText(text: string, startInsert = false) {
     this.snapshotGeneration++;
-    void this.enqueue(() => this.nvim.setText(text, cursorInsertAtEnd));
+    const cursor = startInsert ? this.getCursor() : undefined;
+    if (startInsert) this.mode = 'INSERT';
+    void this.enqueue(() => this.nvim.setText(text, cursor));
   }
 
   override setText(text: string): void {
     super.setText(text);
-    this.selection = null;
-    this.syncText(text, true);
+    this.syncText(this.getText(), true);
+  }
+
+  override insertTextAtCursor(text: string): void {
+    super.insertTextAtCursor(text);
+    this.syncText(this.getText(), true);
   }
 
   override handleInput(data: string): void {
@@ -487,82 +520,84 @@ export class NvimEditor extends CustomEditor {
       const snapshotted = await this.nvim.snapshot();
       if (generation !== this.snapshotGeneration) return;
       this.mode = snapshotted.mode;
-      this.selection = snapshotted.selection;
-      super.setText(snapshotted.text);
+      const changed = this.getText() !== snapshotted.text;
+      // Pi is a submission/shortcut bridge, not a second editor of Neovim's text.
+      // Its setText() would normalize tabs and build a redundant undo history.
+      this.piEditor.cancelAutocomplete();
+      this.piEditor.state.lines = snapshotted.text.split('\n');
       this.moveCursorTo(snapshotted.line, snapshotted.col);
+      if (changed) this.onChange?.(snapshotted.text);
       this.tui.requestRender();
     });
   }
 
-  private moveCursorTo(line: number, col: number) {
-    const editor = this as unknown as {
+  /** The private Pi bridge is isolated here; no Pi text-layout internals are used. */
+  private get piEditor() {
+    return this as unknown as {
       state: { lines: string[]; cursorLine: number; cursorCol: number };
-      preferredVisualCol: number | null;
-      snappedFromCursorCol: number | null;
+      autocompleteState: unknown;
+      autocompleteList?: SelectList;
+      renderedVisibleLineCount: number;
+      renderedAutocompleteHeight: number;
+      cancelAutocomplete(): void;
     };
+  }
+
+  private moveCursorTo(line: number, col: number) {
+    const editor = this.piEditor;
     editor.state.cursorLine = line;
-    editor.state.cursorCol = utf8ByteOffsetToUtf16Index(
-      editor.state.lines[line] ?? '',
-      col,
-    );
-    editor.preferredVisualCol = null;
-    editor.snappedFromCursorCol = null;
+    // Neovim's byte offset is at a UTF-8 character boundary; Pi expects UTF-16.
+    editor.state.cursorCol = Buffer.from(editor.state.lines[line] ?? '')
+      .subarray(0, col).toString().length;
+  }
+
+  private dimensions(width: number) {
+    const padding = Math.min(this.getPaddingX(), Math.max(0, Math.floor((width - 1) / 2)));
+    return { padding, contentWidth: Math.max(1, width - 2 * padding) };
+  }
+
+  override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const count = this.piEditor.renderedVisibleLineCount;
+    if (event.y >= count + 2) return super.handleMouse(event);
+    // Preserve Pi's transcript drag-to-copy; only a completed click belongs to Neovim.
+    if (event.type !== 'click' || event.button !== 'left') return undefined;
+    if (event.y > 0 && event.y <= count) {
+      const { padding, contentWidth } = this.dimensions(event.width);
+      const col = Math.max(0, Math.min(contentWidth - 1, event.x - padding)) +
+        this.nvim.grid.leftColumn(contentWidth);
+      this.processNvim(() => this.nvim.click(event.y - 1, col));
+    }
+    return { handled: true, focus: true };
   }
 
   override render(width: number): string[] {
-    // Resize Neovim if the Pi dimensions changed since the last render.
-    if (width !== this.nvimWidth) {
-      this.nvimWidth = width;
+    const { padding, contentWidth } = this.dimensions(width);
+    const height = Math.max(5, Math.floor(this.tui.terminal.rows * 0.3));
+    const size = `${contentWidth}x${height}`;
+    if (size !== this.nvimSize) {
+      this.nvimSize = size;
       void this.enqueue(async () => {
-        const resized = await this.nvim.resize(width);
-        if (!resized && this.nvimWidth === width) this.nvimWidth = 0;
+        if (!await this.nvim.resize(contentWidth, height) && this.nvimSize === size)
+          this.nvimSize = '';
       });
     }
 
-    // The upstream editor renders a top border,
-    // the visible wrapped text rows,
-    // and a bottom border.
-    // Any active autocomplete rows follow the bottom border.
-    const lines = super.render(width).map(stripCursorHighlight);
-
-    const selection = this.selection;
-    if (selection && lines.length > 2) {
-      const startLine = Math.min(selection.startLine, selection.endLine);
-      const endLine = Math.max(selection.startLine, selection.endLine);
-      for (let i = 1; i < lines.length - 1; i++) {
-        const logicalLine = i - 1;
-        if (logicalLine < startLine || logicalLine > endLine) continue;
-        const line = lines[i]!;
-        if (selection.kind === 'line') {
-          lines[i] = `\x1b[7m${line}\x1b[27m`;
-          continue;
-        }
-        const lineWidth = visibleWidth(line);
-        const lineStart =
-          selection.kind === 'block'
-            ? selection.startCol
-            : logicalLine === startLine
-              ? selection.startCol
-              : 0;
-        const lineEnd =
-          selection.kind === 'block'
-            ? selection.endCol
-            : logicalLine === endLine
-              ? selection.endCol
-              : lineWidth;
-        lines[i] = highlightVisibleRange(line, lineStart, lineEnd);
-      }
-    }
-
-    // Display the mode label in the bottom-right corner of the editor box.
-    if (lines.length) {
-      const label = ` ${this.mode} `;
-      const i = lines.length - 1;
-      if (visibleWidth(lines[i]!) >= label.length)
-        lines[i] = truncateToWidth(lines[i]!, width - label.length, '') + label;
-    }
-
-    return lines;
+    const { hiddenAbove, hiddenBelow } = this.nvim.grid.frame;
+    const body = this.nvim.grid.render(contentWidth, this.focused).map(line =>
+      ' '.repeat(padding) + line + ' '.repeat(padding));
+    const editor = this.piEditor;
+    const menu = editor.autocompleteState ? editor.autocompleteList?.render(contentWidth) ?? [] : [];
+    editor.renderedVisibleLineCount = body.length;
+    editor.renderedAutocompleteHeight = menu.length;
+    const label = ` ${this.mode} `;
+    const bottom = this.renderBottomBorder(width, hiddenBelow);
+    return [
+      this.renderTopBorder(width, hiddenAbove),
+      ...body,
+      width >= label.length ? truncateToWidth(bottom, width - label.length, '') + label : bottom,
+      ...menu.map(line => ' '.repeat(padding) +
+        truncateToWidth(line, contentWidth, '', true) + ' '.repeat(padding)),
+    ];
   }
 
   dispose(restoreHardwareCursor = true) {
