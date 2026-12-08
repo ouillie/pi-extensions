@@ -6,8 +6,11 @@ backed by headless [Neovim].
 - Looks for `nvim` on `PATH`.
 - Double-tap `Esc` to send a single `Esc` to Pi
   (single-tap enters normal mode).
-- Ex commands and searches are disabled
-  (ignores `:`, `/`, and `?` in normal mode).
+- Some commands which don't make sense in the context of a prompt editor are disabled:
+  * Ex commands and searches (`:`, `/`, and `?` in normal mode).
+  * Lifecycle commands (quit, suspend, etc.).
+  * Commands that open files or man pages.
+  * Any tab-/window-/split- related command.
 - From normal mode, `Ctrl+v` enters visual block mode as normal in Vim.
   From insert mode, `Ctrl+v` can be used to paste images as normal in Pi.
 

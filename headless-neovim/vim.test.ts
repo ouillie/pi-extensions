@@ -311,8 +311,7 @@ void describe('Normal mode', () => {
     });
 
     void it('Z consumes its second command character without hanging', async () => {
-      // ZZ and ZQ intentionally terminate Neovim, so use an invalid suffix to
-      // verify the same synchronous second-character read without killing it.
+      // An unmapped suffix must still complete the pending Z command.
       await expectEdit('abc', {line: 0, column: 0}, 'Zxx', unsubmitted('bc'));
     });
   });
@@ -383,9 +382,48 @@ void describe('Normal mode', () => {
     }
   });
 
-  void describe('ex-style commands', () => {
-    for (const key of [':', '/', '?']) {
-      void it(`silently ignores ${key}`, async () => {
+  void describe('window-opening and quitting commands', () => {
+    for (const suffix of [
+      's', 'S', '\x13', 'v', '\x16', 'n', '\x0e', '^', '\x1e',
+      'q', '\x11',
+      'f', 'F', '\x06', 'd', '\x04', 'i', '\x09', ']', '\x1d', '}',
+      'gf', 'gF', 'g]', 'g\x1d', 'g}',
+      '\x07f', '\x07F', '\x07]', '\x07\x1d', '\x07}',
+    ]) {
+      void it(`silently ignores Ctrl-W ${JSON.stringify(suffix)}`, async () => {
+        const editor = testEditor();
+        try {
+          editor.setText('abc');
+          await settle(editor);
+          for (const key of `\x1b0\x17${suffix}x`) {
+            editor.handleInput(key);
+            await settle(editor);
+          }
+          assert.equal(editor.getText(), 'bc');
+          assert.equal(await editor['nvim'].call('nvim_eval', ['winnr("$")']), 1);
+          assert.equal(await editor['nvim'].call('nvim_eval', ['tabpagenr("$")']), 1);
+        } finally {
+          editor.dispose();
+        }
+      });
+    }
+
+    void it('preserves Insert-mode Ctrl-W word deletion', async () => {
+      await expectEdit(
+        'one two',
+        {line: 0, column: 0},
+        ['A', '\x17'],
+        unsubmitted('one '),
+      );
+    });
+  });
+
+  void describe('unsupported commands', () => {
+    for (const key of [
+      ':', '/', '?', 'q:', 'q/', 'q?', 'ZZ', 'ZQ', '\x1a',
+      'gf', 'gF', '[f', ']f', '\x1e', 'K',
+    ]) {
+      void it(`silently ignores ${JSON.stringify(key)}`, async () => {
         await expectEdit(
           'abc',
           {line: 0, column: 0},
@@ -464,6 +502,17 @@ void describe('Insert mode', () => {
 });
 
 void describe('Visual mode', () => {
+  for (const key of ['K', '\x1a']) {
+    void it(`silently ignores ${JSON.stringify(key)} without losing the selection`, async () => {
+      await expectEdit(
+        'abc',
+        {line: 0, column: 0},
+        `vl${key}x`,
+        unsubmitted('c'),
+      );
+    });
+  }
+
   void it('uses Ctrl-V for blockwise editing', async () => {
     await expectEdit(
       'abc\ndef',

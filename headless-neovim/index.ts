@@ -197,8 +197,20 @@ class Nvim {
     await this.call('nvim_command', [
       'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive',
     ]);
-    // Disable Ex commands and searches.
-    for (const key of [':', '/', '?']) {
+    // Disable command-line entry and certain quit, suspend, file, and window-related commands
+    // which don't make sense to support in a prompt editor.
+    for (const key of [
+      ':', '/', '?', 'q:', 'q/', 'q?',
+      'ZZ', 'ZQ', '<C-Z>',
+      'gf', 'gF', '[f', ']f', '<C-^>', 'K',
+      ...[
+        's', 'S', '<C-S>', 'v', '<C-V>', 'n', '<C-N>', '^', '<C-^>',
+        'q', '<C-Q>',
+        'f', 'F', '<C-F>', 'd', '<C-D>', 'i', '<C-I>', ']', '<C-]>', '}',
+        'gf', 'gF', 'g]', 'g<C-]>', 'g}',
+        '<C-G>f', '<C-G>F', '<C-G>]', '<C-G><C-]>', '<C-G>}',
+      ].map(key => `<C-W>${key}`),
+    ]) {
       await this.call('nvim_command', [`noremap ${key} <Nop>`]);
     }
     await this.call('nvim_command', ['enew']);
