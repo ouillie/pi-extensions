@@ -445,6 +445,12 @@ export class NvimEditor extends CustomEditor {
         return;
       }
     }
+    // `Alt+Up` normally edits Pi's queued messages.
+    // Provide this shifted alias as an alternative.
+    if (matchesKey(data, 'shift+alt+up')) {
+      super.handleInput('\x1b[1;3A');
+      return;
+    }
     const isEnter = matchesKey(data, 'enter');
     if (isEnter && (this.mode === 'NORMAL' || this.mode === 'INSERT')) {
       super.handleInput(data);

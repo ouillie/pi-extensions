@@ -50,6 +50,7 @@ function testEditor(): NvimEditor {
   const keybindings = {
     matches: (data: string, action: string) =>
       (action === 'app.exit' && matchesKey(data, 'ctrl+d')) ||
+      (action === 'app.message.dequeue' && matchesKey(data, 'alt+up')) ||
       piShortcuts.some(([key, id]) =>
         action === id && matchesKey(data, `ctrl+${key}`),
       ),
@@ -556,6 +557,31 @@ void describe('Ctrl-D synchronization', () => {
 });
 
 void describe('Pi shortcut routing', () => {
+  for (const normal of [false, true]) {
+    void it(`routes Shift+Alt+Up to dequeue, normal=${normal}`, async () => {
+      const editor = testEditor();
+      let dequeues = 0;
+      editor.onAction('app.message.dequeue', () => {
+        dequeues++;
+        editor.setText('queued message');
+      });
+      try {
+        await settle(editor);
+        if (normal) {
+          editor.handleInput('\x1b');
+          await settle(editor);
+        }
+        editor.handleInput('\x1b[1;4A');
+        assert.equal(dequeues, 1);
+        await settle(editor);
+        assert.equal(editor.getText(), 'queued message');
+        assert.equal((await editor['nvim'].snapshot()).text, 'queued message');
+      } finally {
+        editor.dispose();
+      }
+    });
+  }
+
   const shortcuts = piShortcuts.map(([letter, action]) => {
     const code = letter.charCodeAt(0);
     return {
