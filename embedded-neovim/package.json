@@ -1,8 +1,14 @@
 {
-  "name": "headless-neovim",
-  "version": "0.0.0",
+  "name": "@ouillie/embedded-neovim",
+  "version": "1.0.0",
   "type": "module",
-  "description": "A tiny Pi extension using headless Neovim for Vim keybindings in the prompt editor",
+  "description": "A tiny Pi extension using embedded Neovim for Vim keybindings in the prompt editor",
+  "license": "MIT-0",
+  "keywords": ["pi-package"],
+  "files": ["index.ts"],
+  "publishConfig": {
+    "access": "public"
+  },
   "pi": {
     "extensions": [
       "./index.ts"

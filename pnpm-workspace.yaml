@@ -1,5 +1,5 @@
 packages:
-  - headless-neovim
+  - embedded-neovim
   - ringer
   - vim-tree
 

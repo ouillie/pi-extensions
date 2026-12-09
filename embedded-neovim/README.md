@@ -1,7 +1,7 @@
-# Headless Neovim for Pi
+# Embedded Neovim for Pi
 
 Tiny [Pi] extension that replaces the prompt editor with a `CustomEditor`
-backed by headless [Neovim].
+backed by embedded [Neovim].
 
 - Looks for `nvim` on `PATH`.
 - Double-tap `Esc` to send a single `Esc` to Pi
@@ -25,9 +25,8 @@ Uses Neovim's built-in Markdown syntax highlighting based on [Tree-sitter].
 First, [install Neovim](https://neovim.io/doc/install/)
 and make sure the `nvim` binary is available on your `PATH`.
 
-Then, install this extension from source:
+Then, install this extension:
 
 ```sh
-pnpm install
-pi install .
+pi install npm:@ouillie/embedded-neovim
 ```

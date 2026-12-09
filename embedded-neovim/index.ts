@@ -780,7 +780,7 @@ export default function (pi: ExtensionAPI) {
     if (ctx.mode !== 'tui') return;
     if (!hasNvim())
       return ctx.ui.notify(
-        'pi-headless-neovim: nvim not found on PATH',
+        'embedded-neovim: nvim not found on PATH',
         'warning',
       );
     ctx.ui.setEditorComponent((tui, theme, kb) => {
