@@ -32,8 +32,6 @@ function testEditor(): NvimEditor {
   const tui = {
     terminal: {columns: 80, rows: 24},
     requestRender() {},
-    getShowHardwareCursor: () => false,
-    setShowHardwareCursor() {},
   } as unknown as TUI;
 
   const theme: EditorTheme = {
@@ -689,7 +687,9 @@ void describe('Terminal key translation', () => {
     {data: '\x1b[119;5u', key: '<C-w>'},
     {data: '\x1b[1;3D', key: '<A-Left>'},
     {data: '\x1b[Z', key: '<S-Tab>'},
+    {data: '\x1b[11;5~', key: '<C-F1>'},
     {data: '\x1b[43;5u', key: '<C-+>'},
+    {data: '\x1b[61:43;6u', key: '<C-+>'},
     {data: '\x1b[60;5u', key: '<C-LT>'},
     {data: '\x1b[97;7u', key: '<C-A-a>'},
     {data: '\x7f', key: '<BS>'},
@@ -719,8 +719,12 @@ void describe('Terminal key translation', () => {
   const inputs = [
     {data: '\x1b[27;5u', expected: 'hello'},
     {data: '\x1b[999;5u', expected: 'hello'},
+    {data: '\x1b[57441u', expected: 'hello'},
+    {data: '\x1b[57376u', expected: 'hello'},
     {data: '\x1b[97u', expected: 'helloa'},
     {data: '\x1b[97:65;2u', expected: 'helloA'},
+    {data: '\x1b[27;2;65~', expected: 'helloA'},
+    {data: '\x1b[27;2;58~', expected: 'hello:'},
     {data: '\x1b[233u', expected: 'helloé'},
     {data: '\x1b[60u', expected: 'hello<'},
     {data: '<Esc><BS>é+', expected: 'hello<Esc><BS>é+'},

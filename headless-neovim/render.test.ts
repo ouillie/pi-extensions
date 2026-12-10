@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
-import {stripVTControlCharacters} from 'node:util';
 import type {KeybindingsManager} from '@earendil-works/pi-coding-agent';
 import {
-  CURSOR_MARKER, SelectList, visibleWidth,
+  CURSOR_MARKER, renderFakeCursor, SelectList, stripTerminalSequences, visibleWidth,
   type EditorTheme, type TUI, type TuiMouseEvent,
 } from '@earendil-works/pi-tui';
 import {NvimEditor, NvimGrid} from './index.ts';
@@ -20,7 +19,7 @@ const theme: EditorTheme = {
 };
 
 function plain(text: string): string {
-  return stripVTControlCharacters(text.replaceAll(CURSOR_MARKER, ''));
+  return stripTerminalSequences(text);
 }
 
 /** Read reverse-video spans, independently of how runs are encoded. */
@@ -28,7 +27,7 @@ function selected(text: string): string {
   let reverse = false;
   let result = '';
   // eslint-disable-next-line no-control-regex
-  for (const part of text.replaceAll(CURSOR_MARKER, '').split(/(\x1b\[[\d;]*m)/)) {
+  for (const part of text.replace(/\x1b_[^\x07]*\x07/g, '').split(/(\x1b\[[\d;]*m)/)) {
     if (part.startsWith('\x1b[')) {
       for (const code of part.slice(2, -1).split(';').map(Number)) {
         if (code === 0 || code === 27) reverse = false;
@@ -46,8 +45,6 @@ async function withEditor(
   const tui = {
     terminal: {columns: 12, rows: 24},
     requestRender() {},
-    getShowHardwareCursor: () => false,
-    setShowHardwareCursor() {},
   } as unknown as TUI;
   const editor = new NvimEditor(tui, theme, {matches: () => false} as unknown as KeybindingsManager);
   const draw = async (width = 12) => {
@@ -77,13 +74,14 @@ async function keys(editor: NvimEditor, input: string): Promise<void> {
 }
 
 void describe('Neovim rendering', () => {
-  void it('renders an insert-mode hardware cursor without a software cursor', async () => {
+  void it('renders Pi cursor markers without hardcoded reverse-video escapes', async () => {
     await withEditor('abc', async (_editor, draw) => {
       const lines = await draw();
       assert.equal(plain(lines[1]!), 'abc         ');
       assert.equal(plain(lines[1]!.split(CURSOR_MARKER)[0]!), 'abc');
+      assert.ok(lines[1]!.includes(`${CURSOR_MARKER}${renderFakeCursor(' ')}`));
       assert.equal(selected(lines[1]!), '');
-      assert.match(plain(lines.at(-1)!), / INSERT $/);
+      assert.equal(plain(lines.at(-1)!), '── INSERT ──');
     });
   });
 
@@ -179,7 +177,21 @@ void describe('Neovim rendering', () => {
       assert.equal(visibleWidth(lines[1]!), 16);
       assert.ok(plain(lines[1]!).startsWith('  ab'));
       editor.focused = false;
-      assert.ok((await draw(16)).every(line => !line.includes(CURSOR_MARKER)));
+      const unfocused = await draw(16);
+      assert.ok(unfocused.every(line => !line.includes(CURSOR_MARKER)));
+      assert.ok(unfocused.some(line => line.includes(renderFakeCursor('a'))));
+    });
+  });
+
+  void it('embeds working status indicators into the top border', async () => {
+    await withEditor('abc', async (editor, draw) => {
+      assert.equal(editor.embedWorkingStatus, true);
+      editor.setWorkingStatusIndicator({
+        renderInBorder: () => '⠋ Working',
+        renderSpinnerInBorder: () => '⠋',
+      } as unknown as Parameters<NvimEditor['setWorkingStatusIndicator']>[0]);
+      const lines = await draw(24);
+      assert.match(plain(lines[0]!), /⠋ Working/);
     });
   });
 
@@ -220,7 +232,7 @@ void describe('Neovim rendering', () => {
       bridge.autocompleteList = new SelectList([{value: 'example', label: 'example'}], 5,
         theme.selectList);
       const lines = await draw(30);
-      assert.match(plain(lines[2]!), / INSERT $/);
+      assert.match(plain(lines[2]!), / INSERT ──$/);
       assert.match(plain(lines[3]!), /example/);
       assert.equal(bridge.renderedVisibleLineCount, 1);
       assert.equal(bridge.renderedAutocompleteHeight, 1);
@@ -341,6 +353,7 @@ void describe('UI grid protocol', () => {
     assert.deepEqual(grid.render(3, true), before);
     grid.update([['flush', []]]);
     assert.ok(!grid.render(3, true)[0]!.includes(CURSOR_MARKER));
+    assert.ok(!grid.render(3, true)[0]!.includes(renderFakeCursor(' ')));
     grid.update([['busy_stop', []], ['flush', []]]);
     assert.equal(plain(grid.render(3, true)[0]!.split(CURSOR_MARKER)[0]!), '  ');
   });

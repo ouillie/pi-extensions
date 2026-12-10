@@ -11,9 +11,10 @@ import {
 } from 'node:child_process';
 import {
   CURSOR_MARKER,
-  decodeKittyPrintable,
+  decodePrintableKey,
   matchesKey,
   parseKey,
+  renderFakeCursor,
   truncateToWidth,
   type EditorTheme,
   type SelectList,
@@ -96,7 +97,7 @@ export class NvimGrid {
               Record<string, number | boolean>, unknown, { ui_name?: string }[]];
             const codes = ['0'];
             for (const [name, code] of Object.entries({
-              bold: 1, italic: 3, underline: 4, reverse: 7, strikethrough: 9,
+              bold: 1, dim: 2, italic: 3, underline: 4, reverse: 7, strikethrough: 9,
             })) if (attrs[name]) codes.push(String(code));
             for (const [name, code] of [['foreground', 38], ['background', 48]] as const) {
               const color = attrs[name];
@@ -153,11 +154,17 @@ export class NvimGrid {
       for (let x = left; x < left + width; x++) {
         const [text, id] = row[x] ?? [' ', 0];
         if (id !== prior) line += highlights.get(id)?.ansi ?? '\x1b[0m';
-        if (focused && !busy && y === cursorRow && x === cursorCol) line += CURSOR_MARKER;
         // Do not emit half a wide character at either edge of a cropped frame.
-        line += (x === left && text === '') ||
+        const cell = (x === left && text === '') ||
           (x === left + width - 1 && row[x + 1]?.[0] === '') ? ' ' : text;
-        prior = id;
+        if (!busy && y === cursorRow && x === cursorCol) {
+          if (focused) line += CURSOR_MARKER;
+          line += renderFakeCursor(cell);
+          prior = -1;
+        } else {
+          line += cell;
+          prior = id;
+        }
       }
       return line + '\x1b[0m';
     });
@@ -276,7 +283,7 @@ class Nvim {
 
   async input(data: string): Promise<boolean> {
     await this.ready;
-    const printable = decodeKittyPrintable(data);
+    const printable = decodePrintableKey(data);
     const key = parseKey(data);
     if (printable !== undefined) {
       data = printable.replaceAll('<', '<LT>');
@@ -377,7 +384,6 @@ export class NvimEditor extends CustomEditor {
   private nvimSize = '';
   private isPasting = false;
   private nvimPasteBuffer = '';
-  private priorShowHardwareCursor: boolean;
 
   constructor(
     tui: TUI,
@@ -385,9 +391,7 @@ export class NvimEditor extends CustomEditor {
     keybindings: KeybindingsManager,
     warn: WarningLogger = () => { },
   ) {
-    super(tui, theme, keybindings);
-    this.priorShowHardwareCursor = tui.getShowHardwareCursor();
-    tui.setShowHardwareCursor(true);
+    super(tui, theme, keybindings, { embedWorkingStatus: true });
     this.nvim = new Nvim(warn, () => this.tui.requestRender());
     void this.enqueue(() => this.nvim.setText(this.getText(), this.getCursor()));
   }
@@ -594,15 +598,14 @@ export class NvimEditor extends CustomEditor {
     return [
       this.renderTopBorder(width, hiddenAbove),
       ...body,
-      width >= label.length ? truncateToWidth(bottom, width - label.length, '') + label : bottom,
+      width >= label.length + 2 ?
+        truncateToWidth(bottom, width - label.length - 2, '') + label + this.borderColor('──') : bottom,
       ...menu.map(line => ' '.repeat(padding) +
         truncateToWidth(line, contentWidth, '', true) + ' '.repeat(padding)),
     ];
   }
 
-  dispose(restoreHardwareCursor = true) {
-    if (restoreHardwareCursor)
-      this.tui.setShowHardwareCursor(this.priorShowHardwareCursor);
+  dispose() {
     this.nvim.quit();
   }
 }
@@ -623,10 +626,8 @@ export default function(pi: ExtensionAPI) {
       )),
     );
   });
-  pi.on('session_shutdown', (event, ctx) => {
-    // On quit, Pi has already restored the terminal cursor before this handler runs.
-    // Restoring a disabled hardware-cursor setting now would hide it again.
-    editor?.dispose(event.reason !== 'quit');
+  pi.on('session_shutdown', (_event, ctx) => {
+    editor?.dispose();
     ctx.ui.setEditorComponent((editor = undefined));
   });
 }

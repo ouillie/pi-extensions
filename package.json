@@ -8,8 +8,8 @@
     "check": "pnpm -r check"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "0.85.1",
-    "@earendil-works/pi-tui": "0.85.1",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@types/node": "^24.0.0",
     "gts": "^7.0.0",
     "typescript": "^6.0.3"
