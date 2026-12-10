@@ -378,6 +378,7 @@ export class NvimEditor extends CustomEditor {
   private mode: Mode = 'INSERT';
   private lastEscapeTime = -Infinity;
   private nvim: Nvim;
+  private kb: KeybindingsManager;
   private queue = Promise.resolve();
   // Invalidates a snapshot if Pi replaces the text while the snapshot is pending.
   private snapshotGeneration = 0;
@@ -392,6 +393,7 @@ export class NvimEditor extends CustomEditor {
     warn: WarningLogger = () => { },
   ) {
     super(tui, theme, keybindings, { embedWorkingStatus: true });
+    this.kb = keybindings;
     this.nvim = new Nvim(warn, () => this.tui.requestRender());
     void this.enqueue(() => this.nvim.setText(this.getText(), this.getCursor()));
   }
@@ -428,11 +430,12 @@ export class NvimEditor extends CustomEditor {
       // Only the first Esc in a rapid sequence belongs to Neovim.
       if (this.lastEscapeTime - previousEscapeTime < DOUBLE_CLICK_DELAY_MS) {
         super.handleInput('\x1b');
-        return;
+      } else {
+        this.processNvim(() => this.nvim.input(data));
       }
-    } else {
-      this.lastEscapeTime = -Infinity;
+      return;
     }
+    this.lastEscapeTime = -Infinity;
 
     if (data.includes(BRACKETED_PASTE_START)) {
       this.isPasting = true;
@@ -460,6 +463,8 @@ export class NvimEditor extends CustomEditor {
       return;
     }
 
+    if (this.onExtensionShortcut?.(data)) return;
+
     // Normally in Vim:
     // - Ctrl+o:
     //   * Normal mode: jump backward through the jumplist
@@ -476,21 +481,12 @@ export class NvimEditor extends CustomEditor {
     // The shortcuts below also cover model selection, external editing,
     // message copying, suspension, clearing the editor, and image pasting.
     // Shift makes these Pi shortcuts available in Normal mode as well.
-    if (this.mode === 'NORMAL' && this.getText() === '' && matchesKey(data, 'ctrl+d')) {
-      super.handleInput('\x04');
-      return;
-    }
-    for (const [key, piInput] of [
-      ['o', '\x0f'], ['t', '\x14'], ['l', '\x0c'], ['g', '\x07'],
-      ['x', '\x18'], ['z', '\x1a'], ['c', '\x03'], ['v', '\x16'],
-      ['d', '\x04'],
-    ] as const) {
-      if (matchesKey(data, `ctrl+shift+${key}`) || (this.mode === 'INSERT' && matchesKey(data, `ctrl+${key}`))) {
-        super.handleInput(piInput);
+    const vimCtrl = ['o', 't', 'l', 'g', 'x', 'z', 'c', 'v', 'd'] as const;
+    for (const key of vimCtrl) {
+      if (matchesKey(data, `ctrl+shift+${key}`)) {
+        super.handleInput(String.fromCharCode(key.charCodeAt(0) - 96));
         // Pi deletes forward directly in its own buffer rather than calling setText.
-        if (key === 'd') {
-          this.syncText(this.getText());
-        }
+        if (key === 'd') this.syncText(this.getText());
         return;
       }
     }
@@ -498,6 +494,20 @@ export class NvimEditor extends CustomEditor {
     // Provide this shifted alias as an alternative.
     if (matchesKey(data, 'shift+alt+up')) {
       super.handleInput('\x1b[1;3A');
+      return;
+    }
+    const reservedForNvim =
+      (this.mode !== 'INSERT' && this.mode !== 'NORMAL') ||
+      matchesKey(data, 'ctrl+p') || matchesKey(data, 'ctrl+n') ||
+      (this.mode === 'NORMAL' && (matchesKey(data, 'alt+up') ||
+        vimCtrl.some(k => (k !== 'd' || this.getText() !== '') && matchesKey(data, `ctrl+${k}`))));
+    if (!reservedForNvim && (['app.clipboard.pasteImage', 'app.exit',
+        ...this.actionHandlers.keys()] as const).some(a => this.kb.matches(data, a))) {
+      const before = this.getText();
+      super.handleInput(data);
+      if (this.kb.matches(data, 'app.exit') && this.getText() !== before) {
+        this.syncText(this.getText());
+      }
       return;
     }
     const isEnter = matchesKey(data, 'enter');

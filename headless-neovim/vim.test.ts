@@ -48,7 +48,10 @@ function testEditor(): NvimEditor {
   const keybindings = {
     matches: (data: string, action: string) =>
       (action === 'app.exit' && matchesKey(data, 'ctrl+d')) ||
-      (action === 'app.message.dequeue' && matchesKey(data, 'alt+up')) ||
+      (action === 'app.message.dequeue' &&
+        (matchesKey(data, 'alt+up') || matchesKey(data, 'alt+q'))) ||
+      (action === 'app.message.followUp' && matchesKey(data, 'alt+enter')) ||
+      (action === 'app.thinking.cycle' && matchesKey(data, 'shift+tab')) ||
       piShortcuts.some(([key, id]) =>
         action === id && matchesKey(data, `ctrl+${key}`),
       ),
@@ -627,7 +630,49 @@ void describe('Pi shortcut routing', () => {
         editor.dispose();
       }
     });
+
+    void it(`routes follow-up, thinking, and extension shortcuts, normal=${normal}`, async () => {
+      const editor = testEditor();
+      let followUps = 0;
+      let cycles = 0;
+      let extShortcuts = 0;
+      editor.onAction('app.message.followUp', () => followUps++);
+      editor.onAction('app.thinking.cycle', () => cycles++);
+      editor.onExtensionShortcut = data => {
+        if (!matchesKey(data, 'ctrl+alt+p')) return false;
+        extShortcuts++;
+        return true;
+      };
+      try {
+        await settle(editor);
+        if (normal) {
+          editor.handleInput('\x1b');
+          await settle(editor);
+        }
+        editor.handleInput('\x1b[13;3u');
+        assert.equal(followUps, 1);
+        editor.handleInput('\x1b[Z');
+        assert.equal(cycles, 1);
+        editor.handleInput('\x1b[112;7u');
+        assert.equal(extShortcuts, 1);
+      } finally {
+        editor.dispose();
+      }
+    });
   }
+
+  void it('routes configured dequeue bindings in Insert mode', async () => {
+    const editor = testEditor();
+    let dequeues = 0;
+    editor.onAction('app.message.dequeue', () => dequeues++);
+    try {
+      await settle(editor);
+      editor.handleInput('\x1b[113;3u');
+      assert.equal(dequeues, 1);
+    } finally {
+      editor.dispose();
+    }
+  });
 
   const shortcuts = piShortcuts.map(([letter, action]) => {
     const code = letter.charCodeAt(0);
