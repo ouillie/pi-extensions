@@ -327,11 +327,9 @@ class Nvim {
     return this.wouldBlock();
   }
 
-  async resize(width: number, height: number): Promise<boolean> {
+  async resize(width: number, height: number) {
     await this.ready;
-    if (await this.wouldBlock()) return false;
     await this.call('nvim_ui_try_resize', [Math.max(12, width), height]);
-    return true;
   }
 
   /**
@@ -590,10 +588,7 @@ export class NvimEditor extends CustomEditor {
     const size = `${contentWidth}x${height}`;
     if (size !== this.nvimSize) {
       this.nvimSize = size;
-      void this.enqueue(async () => {
-        if (!await this.nvim.resize(contentWidth, height) && this.nvimSize === size)
-          this.nvimSize = '';
-      });
+      this.nvim.resize(contentWidth, height).catch(() => { });
     }
 
     const { hiddenAbove, hiddenBelow } = this.nvim.grid.frame;
