@@ -182,6 +182,8 @@ class Nvim {
   private warn: WarningLogger;
 
   readonly grid = new NvimGrid();
+  lines = [''];
+  cursor = [0, 0];
   private redraw: () => void;
 
   constructor(warn: WarningLogger, redraw: () => void) {
@@ -207,17 +209,31 @@ class Nvim {
   }
 
   private onMsg(msg: unknown) {
-    if (!Array.isArray(msg)) return;
-    if (msg[0] === 2 && msg[1] === 'redraw') {
-      if (this.grid.update(msg[2])) this.redraw();
-      return;
+    if (!Array.isArray(msg))
+        return;
+    if (msg[0] === 2) {
+      if (msg[1] === 'nvim_buf_lines_event') {
+        const [, tick, first, last, data] = msg[2] as [unknown, unknown, number, number, string[]];
+        if (tick !== null)
+          this.lines = [...this.lines.slice(0, first), ...data, ...this.lines.slice(last)];
+        return;
+      } else if (msg[1] === 'redraw') {
+        for (const [event, ...calls] of msg[2] as [string, ...number[][]][])
+          if (event === 'win_viewport') this.cursor = calls.at(-1)!.slice(4, 6);
+        if (this.grid.update(msg[2])) this.redraw();
+        return;
+      }
     }
-    if (msg[0] !== 1) return;
+    if (msg[0] !== 1)
+        return;
     const p = this.pending.get(msg[1]);
-    if (!p) return;
+    if (!p)
+        return;
     this.pending.delete(msg[1]);
-    if (msg[2]) p.reject(new Error(String(msg[2])));
-    else p.resolve(msg[3]);
+    if (msg[2])
+        p.reject(new Error(String(msg[2])));
+    else
+        p.resolve(msg[3]);
   }
 
   call(method: string, args: unknown[] = []) {
@@ -232,6 +248,7 @@ class Nvim {
     await this.call('nvim_ui_attach', [80, 7, {
       ext_linegrid: true, ext_hlstate: true, ext_messages: true, ext_termcolors: true,
     }]);
+    await this.call('nvim_buf_attach', [0, false, {}]);
     await this.call('nvim_exec2', [
       [
         'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
@@ -263,7 +280,7 @@ class Nvim {
     await this.ready;
     // Cancel any command synchronously waiting for another key by sending Escape
     // before using deferred APIs.
-    if (cursor || await this.wouldBlock()) {
+    if (cursor || !(await this.syncMode())) {
       await this.call('nvim_input', ['\x1b']);
     }
     await this.call('nvim_buf_set_lines', [0, 0, -1, true, lines]);
@@ -274,13 +291,18 @@ class Nvim {
       ]);
       await this.call('nvim_command', [cursor.col < line.length ? 'startinsert' : 'startinsert!']);
     }
+    await this.syncMode();
   }
 
-  private async wouldBlock(): Promise<boolean> {
-    return ((await this.call('nvim_get_mode')) as { blocking: boolean }).blocking;
+  private async syncMode(): Promise<Mode | undefined> {
+    const { mode, blocking } = (await this.call('nvim_get_mode')) as {
+      mode: string;
+      blocking: boolean;
+    };
+    return blocking ? undefined : this.modeLabel(mode);
   }
 
-  async input(data: string): Promise<boolean> {
+  async input(data: string): Promise<Mode | undefined> {
     await this.ready;
     const printable = decodePrintableKey(data);
     const key = parseKey(data);
@@ -306,24 +328,24 @@ class Nvim {
           : name.replaceAll('<', '<LT>');
     } else {
       // Unknown terminal sequences must never become Normal-mode commands.
-      if (data.includes('\x1b')) return this.wouldBlock();
+      if (data.includes('\x1b')) return this.syncMode();
       data = data.replaceAll('<', '<LT>');
     }
     await this.call('nvim_input', [data]);
-    return this.wouldBlock();
+    return this.syncMode();
   }
 
-  async paste(text: string): Promise<boolean> {
+  async paste(text: string): Promise<Mode | undefined> {
     await this.ready;
     await this.call('nvim_paste', [text, true, -1]);
-    return this.wouldBlock();
+    return this.syncMode();
   }
 
-  async click(row: number, col: number): Promise<boolean> {
+  async click(row: number, col: number): Promise<Mode | undefined> {
     await this.ready;
     for (const action of ['press', 'release'])
       await this.call('nvim_input_mouse', ['left', action, '', 1, row, col]);
-    return this.wouldBlock();
+    return this.syncMode();
   }
 
   async resize(width: number, height: number) {
@@ -349,23 +371,6 @@ class Nvim {
     return 'NORMAL';
   }
 
-  async snapshot() {
-    const [lines, cur, nvimMode] =
-      await Promise.all([
-        this.call('nvim_buf_get_lines', [0, 0, -1, true]),
-        this.call('nvim_win_get_cursor', [0]),
-        this.call('nvim_get_mode', []),
-      ]);
-    const mode = this.modeLabel((nvimMode as { mode: string }).mode);
-    const text = (lines as string[]).join('\n');
-    return {
-      text,
-      line: ((cur as number[])[0] ?? 1) - 1,
-      col: (cur as number[])[1] ?? 0,
-      mode,
-    };
-  }
-
   quit() {
     this.call('nvim_command', ['qa!']).catch(() => { });
   }
@@ -377,8 +382,8 @@ export class NvimEditor extends CustomEditor {
   private nvim: Nvim;
   private kb: KeybindingsManager;
   private queue = Promise.resolve();
-  // Invalidates a snapshot if Pi replaces the text while the snapshot is pending.
-  private snapshotGeneration = 0;
+  // Invalidates in-flight input updates if Pi replaces the text before they finish.
+  private syncGeneration = 0;
   private nvimSize = '';
   private isPasting = false;
   private nvimPasteBuffer = '';
@@ -404,7 +409,7 @@ export class NvimEditor extends CustomEditor {
   }
 
   private syncText(text: string, startInsert = false) {
-    this.snapshotGeneration++;
+    this.syncGeneration++;
     const cursor = startInsert ? this.getCursor() : undefined;
     if (startInsert) this.mode = 'INSERT';
     void this.enqueue(() => this.nvim.setText(text, cursor));
@@ -518,22 +523,19 @@ export class NvimEditor extends CustomEditor {
     this.processNvim(() => this.nvim.input(data));
   }
 
-  private processNvim(f: () => Promise<boolean>) {
-    const generation = this.snapshotGeneration;
+  private processNvim(f: () => Promise<Mode | undefined>) {
+    const generation = this.syncGeneration;
     void this.enqueue(async () => {
-      // Deferred APIs can block while Neovim is waiting for another key.
-      // Skip the snapshot so the next queued key can complete the command.
-      if (await f()) return;
-
-      const snapshotted = await this.nvim.snapshot();
-      if (generation !== this.snapshotGeneration) return;
-      this.mode = snapshotted.mode;
-      const changed = this.getText() !== snapshotted.text;
+      const mode = await f();
+      if (!mode || generation !== this.syncGeneration) return;
+      this.mode = mode;
+      const text = this.nvim.lines.join('\n');
+      const changed = this.getText() !== text;
       // Pi is a submission/shortcut bridge, not a second editor of Neovim's text.
       // Its setText() would normalize tabs and build a redundant undo history.
-      this.piEditor.state.lines = snapshotted.text.split('\n');
-      this.moveCursorTo(snapshotted.line, snapshotted.col);
-      if (changed) this.onChange?.(snapshotted.text);
+      this.piEditor.state.lines = this.nvim.lines.slice();
+      this.moveCursorTo(this.nvim.cursor[0]!, this.nvim.cursor[1]!);
+      if (changed) this.onChange?.(text);
       this.tui.requestRender();
     });
   }

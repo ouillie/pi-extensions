@@ -220,7 +220,7 @@ void describe('Neovim rendering', () => {
       assert.deepEqual(editor.handleMouse(event), {handled: true, focus: true});
       await editor['queue'];
       assert.deepEqual(editor.getCursor(), {line: 0, col: 15});
-      assert.equal((await editor['nvim'].snapshot()).col, 15);
+      assert.deepEqual(await editor['nvim'].call('nvim_win_get_cursor', [0]), [1, 15]);
       assert.equal(editor.handleMouse({...event, type: 'drag'}), undefined);
     });
   });
@@ -255,7 +255,7 @@ void describe('Neovim rendering', () => {
       editor.insertTextAtCursor('é');
       await editor['queue'];
       assert.equal(editor.getText(), '界é界z');
-      assert.equal((await editor['nvim'].snapshot()).col, 5);
+      assert.deepEqual(await editor['nvim'].call('nvim_win_get_cursor', [0]), [1, 5]);
       const line = (await draw())[1]!;
       assert.equal(plain(line.split(CURSOR_MARKER)[0]!), '界é');
       await keys(editor, 'X');

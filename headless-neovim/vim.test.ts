@@ -579,10 +579,11 @@ void describe('Ctrl-D synchronization', () => {
           editor.handleInput(data);
           await settle(editor);
           assert.equal(editor.getText(), 'ébc');
-          const snapshot = await editor['nvim'].snapshot();
-          assert.equal(snapshot.text, 'ébc');
-          assert.equal(snapshot.col, 2);
-          assert.equal(snapshot.mode, normal ? 'NORMAL' : 'INSERT');
+          assert.deepEqual(await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
+            ['ébc']);
+          assert.deepEqual(await editor['nvim'].call('nvim_win_get_cursor', [0]), [1, 2]);
+          assert.equal(((await editor['nvim'].call('nvim_get_mode')) as {mode: string}).mode,
+            normal ? 'n' : 'i');
           editor.handleInput(normal ? 'x' : 'Z');
           await settle(editor);
           assert.equal(editor.getText(), normal ? 'éc' : 'éZbc');
@@ -612,7 +613,7 @@ void describe('Ctrl-D synchronization', () => {
       await settle(editor);
       editor.handleInput('\x1b[100;6u');
       await settle(editor);
-      assert.equal((await editor['nvim'].snapshot()).text, 'bc');
+      assert.deepEqual(await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]), ['bc']);
     } finally {
       editor.dispose();
     }
@@ -642,7 +643,8 @@ void describe('Pi shortcut routing', () => {
         assert.equal(dequeues, 1);
         await settle(editor);
         assert.equal(editor.getText(), 'queued message');
-        assert.equal((await editor['nvim'].snapshot()).text, 'queued message');
+        assert.deepEqual(await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
+          ['queued message']);
       } finally {
         editor.dispose();
       }
