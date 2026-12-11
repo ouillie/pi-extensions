@@ -297,17 +297,7 @@ class Nvim {
   }
 
   async init() {
-    await this.call('nvim_ui_attach', [
-      80,
-      7,
-      {
-        ext_linegrid: true,
-        ext_hlstate: true,
-        ext_messages: true,
-        ext_termcolors: true,
-      },
-    ]);
-    await this.call('nvim_buf_attach', [0, false, {}]);
+    // Configure the editor before its first visible redraw.
     await this.call('nvim_exec2', [
       [
         'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
@@ -387,6 +377,17 @@ class Nvim {
       ].join('\n'),
       {},
     ]);
+    await this.call('nvim_ui_attach', [
+      80,
+      7,
+      {
+        ext_linegrid: true,
+        ext_hlstate: true,
+        ext_messages: true,
+        ext_termcolors: true,
+      },
+    ]);
+    await this.call('nvim_buf_attach', [0, false, {}]);
   }
 
   async setText(text: string, cursor?: {line: number; col: number}) {
