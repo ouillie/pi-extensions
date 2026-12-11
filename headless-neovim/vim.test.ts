@@ -52,8 +52,8 @@ function testEditor(): NvimEditor {
         (matchesKey(data, 'alt+up') || matchesKey(data, 'alt+q'))) ||
       (action === 'app.message.followUp' && matchesKey(data, 'alt+enter')) ||
       (action === 'app.thinking.cycle' && matchesKey(data, 'shift+tab')) ||
-      piShortcuts.some(([key, id]) =>
-        action === id && matchesKey(data, `ctrl+${key}`),
+      piShortcuts.some(
+        ([key, id]) => action === id && matchesKey(data, `ctrl+${key}`),
       ),
   } as unknown as KeybindingsManager;
 
@@ -267,14 +267,29 @@ void describe('Normal mode', () => {
 
     for (const char of ['Z', '?', '/', ':']) {
       void it(`r consumes the replacement character ${char}`, async () => {
-        await expectEdit('abc', {line: 0, column: 1}, `r${char}`, unsubmitted(`a${char}c`));
-        await expectEdit('abc', {line: 0, column: 1}, ['r', char], unsubmitted(`a${char}c`));
+        await expectEdit(
+          'abc',
+          {line: 0, column: 1},
+          `r${char}`,
+          unsubmitted(`a${char}c`),
+        );
+        await expectEdit(
+          'abc',
+          {line: 0, column: 1},
+          ['r', char],
+          unsubmitted(`a${char}c`),
+        );
       });
     }
 
     for (const char of ['?', '/', ':']) {
       void it(`f consumes the target character ${char}`, async () => {
-        await expectEdit(`a${char}b`, {line: 0, column: 0}, `f${char}x`, unsubmitted('ab'));
+        await expectEdit(
+          `a${char}b`,
+          {line: 0, column: 0},
+          `f${char}x`,
+          unsubmitted('ab'),
+        );
       });
     }
   });
@@ -385,11 +400,37 @@ void describe('Normal mode', () => {
 
   void describe('window-opening and quitting commands', () => {
     for (const suffix of [
-      's', 'S', '\x13', 'v', '\x16', 'n', '\x0e', '^', '\x1e',
-      'q', '\x11',
-      'f', 'F', '\x06', 'd', '\x04', 'i', '\x09', ']', '\x1d', '}',
-      'gf', 'gF', 'g]', 'g\x1d', 'g}',
-      '\x07f', '\x07F', '\x07]', '\x07\x1d', '\x07}',
+      's',
+      'S',
+      '\x13',
+      'v',
+      '\x16',
+      'n',
+      '\x0e',
+      '^',
+      '\x1e',
+      'q',
+      '\x11',
+      'f',
+      'F',
+      '\x06',
+      'd',
+      '\x04',
+      'i',
+      '\x09',
+      ']',
+      '\x1d',
+      '}',
+      'gf',
+      'gF',
+      'g]',
+      'g\x1d',
+      'g}',
+      '\x07f',
+      '\x07F',
+      '\x07]',
+      '\x07\x1d',
+      '\x07}',
     ]) {
       void it(`silently ignores Ctrl-W ${JSON.stringify(suffix)}`, async () => {
         const editor = testEditor();
@@ -401,8 +442,14 @@ void describe('Normal mode', () => {
             await settle(editor);
           }
           assert.equal(editor.getText(), 'bc');
-          assert.equal(await editor['nvim'].call('nvim_eval', ['winnr("$")']), 1);
-          assert.equal(await editor['nvim'].call('nvim_eval', ['tabpagenr("$")']), 1);
+          assert.equal(
+            await editor['nvim'].call('nvim_eval', ['winnr("$")']),
+            1,
+          );
+          assert.equal(
+            await editor['nvim'].call('nvim_eval', ['tabpagenr("$")']),
+            1,
+          );
         } finally {
           editor.dispose();
         }
@@ -421,8 +468,21 @@ void describe('Normal mode', () => {
 
   void describe('unsupported commands', () => {
     for (const key of [
-      ':', '/', '?', 'q:', 'q/', 'q?', 'ZZ', 'ZQ', '\x1a',
-      'gf', 'gF', '[f', ']f', '\x1e', 'K',
+      ':',
+      '/',
+      '?',
+      'q:',
+      'q/',
+      'q?',
+      'ZZ',
+      'ZQ',
+      '\x1a',
+      'gf',
+      'gF',
+      '[f',
+      ']f',
+      '\x1e',
+      'K',
     ]) {
       void it(`silently ignores ${JSON.stringify(key)}`, async () => {
         await expectEdit(
@@ -579,11 +639,19 @@ void describe('Ctrl-D synchronization', () => {
           editor.handleInput(data);
           await settle(editor);
           assert.equal(editor.getText(), 'ébc');
-          assert.deepEqual(await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
-            ['ébc']);
-          assert.deepEqual(await editor['nvim'].call('nvim_win_get_cursor', [0]), [1, 2]);
-          assert.equal(((await editor['nvim'].call('nvim_get_mode')) as {mode: string}).mode,
-            normal ? 'n' : 'i');
+          assert.deepEqual(
+            await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
+            ['ébc'],
+          );
+          assert.deepEqual(
+            await editor['nvim'].call('nvim_win_get_cursor', [0]),
+            [1, 2],
+          );
+          assert.equal(
+            ((await editor['nvim'].call('nvim_get_mode')) as {mode: string})
+              .mode,
+            normal ? 'n' : 'i',
+          );
           editor.handleInput(normal ? 'x' : 'Z');
           await settle(editor);
           assert.equal(editor.getText(), normal ? 'éc' : 'éZbc');
@@ -596,7 +664,10 @@ void describe('Ctrl-D synchronization', () => {
 
   void it('synchronizes deletion of a newline in Insert mode', async () => {
     await expectEdit(
-      'ab\ncd', {line: 0, column: 1}, ['a', '\x04', 'Z'], unsubmitted('abZcd'),
+      'ab\ncd',
+      {line: 0, column: 1},
+      ['a', '\x04', 'Z'],
+      unsubmitted('abZcd'),
     );
   });
 
@@ -613,7 +684,10 @@ void describe('Ctrl-D synchronization', () => {
       await settle(editor);
       editor.handleInput('\x1b[100;6u');
       await settle(editor);
-      assert.deepEqual(await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]), ['bc']);
+      assert.deepEqual(
+        await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
+        ['bc'],
+      );
     } finally {
       editor.dispose();
     }
@@ -643,8 +717,10 @@ void describe('Pi shortcut routing', () => {
         assert.equal(dequeues, 1);
         await settle(editor);
         assert.equal(editor.getText(), 'queued message');
-        assert.deepEqual(await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
-          ['queued message']);
+        assert.deepEqual(
+          await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
+          ['queued message'],
+        );
       } finally {
         editor.dispose();
       }
@@ -696,7 +772,8 @@ void describe('Pi shortcut routing', () => {
   const shortcuts = piShortcuts.map(([letter, action]) => {
     const code = letter.charCodeAt(0);
     return {
-      key: `<C-${letter}>`, action,
+      key: `<C-${letter}>`,
+      action,
       inputs: [String.fromCharCode(code - 96), `\x1b[${code};5u`],
       shiftedInputs: [`\x1b[${code};6u`, `\x1b[27;6;${code}~`],
     };
@@ -704,7 +781,10 @@ void describe('Pi shortcut routing', () => {
   const cases = shortcuts.flatMap(({key, action, inputs, shiftedInputs}) => [
     ...inputs.map(data => ({key, action, data, shifted: false})),
     ...shiftedInputs.map(data => ({
-      key: key.replace('<C-', '<C-S-'), action, data, shifted: true,
+      key: key.replace('<C-', '<C-S-'),
+      action,
+      data,
+      shifted: true,
     })),
   ]);
   for (const {key, action, data, shifted} of cases) {

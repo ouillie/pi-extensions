@@ -3,7 +3,7 @@ import {
   type ExtensionAPI,
   type KeybindingsManager,
 } from '@earendil-works/pi-coding-agent';
-import { decodeMultiStream, encode } from '@msgpack/msgpack';
+import {decodeMultiStream, encode} from '@msgpack/msgpack';
 import {
   spawn,
   spawnSync,
@@ -27,14 +27,14 @@ const DOUBLE_CLICK_DELAY_MS = 500;
 
 /** Return true if there is an invocable program called `nvim` on the PATH. */
 function hasNvim() {
-  return spawnSync('nvim', ['--version'], { stdio: 'ignore' }).status === 0;
+  return spawnSync('nvim', ['--version'], {stdio: 'ignore'}).status === 0;
 }
 
 type Mode = 'NORMAL' | 'INSERT' | 'VISUAL' | 'LINE' | 'BLOCK';
-type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+type Pending = {resolve: (v: unknown) => void; reject: (e: unknown) => void};
 type WarningLogger = (message: string) => void;
 type Cell = readonly [text: string, highlight: number];
-type Highlight = { ansi: string; endOfBuffer: boolean };
+type Highlight = {ansi: string; endOfBuffer: boolean};
 
 /** A single Neovim UI grid, with no knowledge of buffer lines or selections. */
 export class NvimGrid {
@@ -48,7 +48,10 @@ export class NvimGrid {
   frame = {
     cells: [] as Cell[][],
     highlights: new Map<number, Highlight>(),
-    cursor: [0, 0], busy: false, hiddenAbove: 0, hiddenBelow: 0,
+    cursor: [0, 0],
+    busy: false,
+    hiddenAbove: 0,
+    hiddenBelow: 0,
   };
 
   update(events: [string, ...unknown[][]][]): boolean {
@@ -58,21 +61,27 @@ export class NvimGrid {
         switch (event) {
           case 'grid_resize': {
             const [, width, height] = args as number[];
-            this.cells = Array.from({ length: height! }, () =>
-              Array.from({ length: width! }, (): Cell => [' ', 0]));
+            this.cells = Array.from({length: height!}, () =>
+              Array.from({length: width!}, (): Cell => [' ', 0]),
+            );
             break;
           }
           case 'grid_clear':
             this.cells = this.cells.map(row => row.map((): Cell => [' ', 0]));
             break;
           case 'grid_line': {
-            const [, row, start, cells] = args as [number, number, number,
-              [string, number?, number?][]];
+            const [, row, start, cells] = args as [
+              number,
+              number,
+              number,
+              [string, number?, number?][],
+            ];
             let col = start;
             let highlight = 0;
             for (const [text, id, repeat = 1] of cells) {
               highlight = id ?? highlight;
-              for (let i = 0; i < repeat; i++) this.cells[row]![col++] = [text, highlight];
+              for (let i = 0; i < repeat; i++)
+                this.cells[row]![col++] = [text, highlight];
             }
             break;
           }
@@ -83,8 +92,12 @@ export class NvimGrid {
               for (let col = left!; col < right!; col++) {
                 const sourceRow = row + rows!;
                 const sourceCol = col + cols!;
-                if (sourceRow >= top! && sourceRow < bottom! &&
-                    sourceCol >= left! && sourceCol < right!) {
+                if (
+                  sourceRow >= top! &&
+                  sourceRow < bottom! &&
+                  sourceCol >= left! &&
+                  sourceCol < right!
+                ) {
                   this.cells[row]![col] = old[sourceRow]![sourceCol]!;
                 }
               }
@@ -92,16 +105,31 @@ export class NvimGrid {
             break;
           }
           case 'hl_attr_define': {
-            const [id, attrs, , info] = args as [number,
-              Record<string, number | boolean>, unknown, { ui_name?: string }[]];
+            const [id, attrs, , info] = args as [
+              number,
+              Record<string, number | boolean>,
+              unknown,
+              {ui_name?: string}[],
+            ];
             const codes = ['0'];
             for (const [name, code] of Object.entries({
-              bold: 1, dim: 2, italic: 3, underline: 4, reverse: 7, strikethrough: 9,
-            })) if (attrs[name]) codes.push(String(code));
-            for (const [name, code] of [['foreground', 38], ['background', 48]] as const) {
+              bold: 1,
+              dim: 2,
+              italic: 3,
+              underline: 4,
+              reverse: 7,
+              strikethrough: 9,
+            }))
+              if (attrs[name]) codes.push(String(code));
+            for (const [name, code] of [
+              ['foreground', 38],
+              ['background', 48],
+            ] as const) {
               const color = attrs[name];
               if (typeof color === 'number' && color >= 0)
-                codes.push(`${code};2;${color >> 16 & 255};${color >> 8 & 255};${color & 255}`);
+                codes.push(
+                  `${code};2;${(color >> 16) & 255};${(color >> 8) & 255};${color & 255}`,
+                );
             }
             this.highlights.set(id, {
               ansi: `\x1b[${codes.join(';')}m`,
@@ -118,17 +146,26 @@ export class NvimGrid {
           case 'grid_cursor_goto':
             this.cursor = (args as number[]).slice(1, 3);
             break;
-          case 'busy_start': this.busy = true; break;
-          case 'busy_stop': this.busy = false; break;
+          case 'busy_start':
+            this.busy = true;
+            break;
+          case 'busy_stop':
+            this.busy = false;
+            break;
           case 'flush': {
             // Trim Neovim's filler, not whitespace: real trailing blank lines must remain.
             const end = this.cells.findIndex(row =>
-              row.every(([, id]) => this.highlights.get(id)?.endOfBuffer));
+              row.every(([, id]) => this.highlights.get(id)?.endOfBuffer),
+            );
             this.frame = {
-              cells: this.cells.slice(0, end < 0 ? undefined : end).map(row => row.slice()),
+              cells: this.cells
+                .slice(0, end < 0 ? undefined : end)
+                .map(row => row.slice()),
               highlights: new Map(this.highlights),
-              cursor: this.cursor, busy: this.busy,
-              hiddenAbove: this.hiddenAbove, hiddenBelow: this.hiddenBelow,
+              cursor: this.cursor,
+              busy: this.busy,
+              hiddenAbove: this.hiddenAbove,
+              hiddenBelow: this.hiddenBelow,
             };
             flushed = true;
             break;
@@ -145,7 +182,12 @@ export class NvimGrid {
   }
 
   render(width: number, focused: boolean): string[] {
-    const { cells, highlights, cursor: [cursorRow, cursorCol], busy } = this.frame;
+    const {
+      cells,
+      highlights,
+      cursor: [cursorRow, cursorCol],
+      busy,
+    } = this.frame;
     const left = this.leftColumn(width);
     return cells.map((row, y) => {
       let line = '';
@@ -154,8 +196,11 @@ export class NvimGrid {
         const [text, id] = row[x] ?? [' ', 0];
         if (id !== prior) line += highlights.get(id)?.ansi ?? '\x1b[0m';
         // Do not emit half a wide character at either edge of a cropped frame.
-        const cell = (x === left && text === '') ||
-          (x === left + width - 1 && row[x + 1]?.[0] === '') ? ' ' : text;
+        const cell =
+          (x === left && text === '') ||
+          (x === left + width - 1 && row[x + 1]?.[0] === '')
+            ? ' '
+            : text;
         if (!busy && y === cursorRow && x === cursorCol) {
           if (focused) line += CURSOR_MARKER;
           line += renderFakeCursor(cell);
@@ -193,7 +238,7 @@ class Nvim {
       stdio: 'pipe',
     });
     void this.readLoop();
-    this.process.stderr.on('data', () => { });
+    this.process.stderr.on('data', () => {});
     this.process.on('exit', () => {
       for (const p of this.pending.values()) p.reject(new Error('nvim exited'));
       this.pending.clear();
@@ -209,13 +254,22 @@ class Nvim {
   }
 
   private onMsg(msg: unknown) {
-    if (!Array.isArray(msg))
-        return;
+    if (!Array.isArray(msg)) return;
     if (msg[0] === 2) {
       if (msg[1] === 'nvim_buf_lines_event') {
-        const [, tick, first, last, data] = msg[2] as [unknown, unknown, number, number, string[]];
+        const [, tick, first, last, data] = msg[2] as [
+          unknown,
+          unknown,
+          number,
+          number,
+          string[],
+        ];
         if (tick !== null)
-          this.lines = [...this.lines.slice(0, first), ...data, ...this.lines.slice(last)];
+          this.lines = [
+            ...this.lines.slice(0, first),
+            ...data,
+            ...this.lines.slice(last),
+          ];
         return;
       } else if (msg[1] === 'redraw') {
         for (const [event, ...calls] of msg[2] as [string, ...number[][]][])
@@ -224,49 +278,90 @@ class Nvim {
         return;
       }
     }
-    if (msg[0] !== 1)
-        return;
+    if (msg[0] !== 1) return;
     const p = this.pending.get(msg[1]);
-    if (!p)
-        return;
+    if (!p) return;
     this.pending.delete(msg[1]);
-    if (msg[2])
-        p.reject(new Error(String(msg[2])));
-    else
-        p.resolve(msg[3]);
+    if (msg[2]) p.reject(new Error(String(msg[2])));
+    else p.resolve(msg[3]);
   }
 
   call(method: string, args: unknown[] = []) {
     const id = this.id++;
     this.process.stdin.write(encode([0, id, method, args]));
     return new Promise<unknown>((resolve, reject) =>
-      this.pending.set(id, { resolve, reject }),
+      this.pending.set(id, {resolve, reject}),
     );
   }
 
   async init() {
-    await this.call('nvim_ui_attach', [80, 7, {
-      ext_linegrid: true, ext_hlstate: true, ext_messages: true, ext_termcolors: true,
-    }]);
+    await this.call('nvim_ui_attach', [
+      80,
+      7,
+      {
+        ext_linegrid: true,
+        ext_hlstate: true,
+        ext_messages: true,
+        ext_termcolors: true,
+      },
+    ]);
     await this.call('nvim_buf_attach', [0, false, {}]);
     await this.call('nvim_exec2', [
       [
         'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
-        'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
-        'wrap linebreak breakindent& showbreak= scrolloff=0',
+          'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
+          'wrap linebreak breakindent& showbreak= scrolloff=0',
         'highlight Visual guifg=NONE guibg=NONE gui=reverse',
         // Disable command-line entry and certain quit, suspend, file, and window-related commands
         // which don't make sense to support in a prompt editor.
         ...[
-          ':', '/', '?', 'q:', 'q/', 'q?',
-          'ZZ', 'ZQ', '<C-Z>',
-          'gf', 'gF', '[f', ']f', '<C-^>', 'K',
+          ':',
+          '/',
+          '?',
+          'q:',
+          'q/',
+          'q?',
+          'ZZ',
+          'ZQ',
+          '<C-Z>',
+          'gf',
+          'gF',
+          '[f',
+          ']f',
+          '<C-^>',
+          'K',
           ...[
-            's', 'S', '<C-S>', 'v', '<C-V>', 'n', '<C-N>', '^', '<C-^>',
-            'q', '<C-Q>',
-            'f', 'F', '<C-F>', 'd', '<C-D>', 'i', '<C-I>', ']', '<C-]>', '}',
-            'gf', 'gF', 'g]', 'g<C-]>', 'g}',
-            '<C-G>f', '<C-G>F', '<C-G>]', '<C-G><C-]>', '<C-G>}',
+            's',
+            'S',
+            '<C-S>',
+            'v',
+            '<C-V>',
+            'n',
+            '<C-N>',
+            '^',
+            '<C-^>',
+            'q',
+            '<C-Q>',
+            'f',
+            'F',
+            '<C-F>',
+            'd',
+            '<C-D>',
+            'i',
+            '<C-I>',
+            ']',
+            '<C-]>',
+            '}',
+            'gf',
+            'gF',
+            'g]',
+            'g<C-]>',
+            'g}',
+            '<C-G>f',
+            '<C-G>F',
+            '<C-G>]',
+            '<C-G><C-]>',
+            '<C-G>}',
           ].map(key => `<C-W>${key}`),
         ].map(key => `noremap ${key} <Nop>`),
         'startinsert!',
@@ -275,7 +370,7 @@ class Nvim {
     ]);
   }
 
-  async setText(text: string, cursor?: { line: number; col: number }) {
+  async setText(text: string, cursor?: {line: number; col: number}) {
     const lines = text.split('\n');
     await this.ready;
     // Cancel any command synchronously waiting for another key by sending Escape
@@ -287,15 +382,18 @@ class Nvim {
     if (cursor) {
       const line = lines[cursor.line] ?? '';
       await this.call('nvim_win_set_cursor', [
-        0, [cursor.line + 1, Buffer.byteLength(line.slice(0, cursor.col))],
+        0,
+        [cursor.line + 1, Buffer.byteLength(line.slice(0, cursor.col))],
       ]);
-      await this.call('nvim_command', [cursor.col < line.length ? 'startinsert' : 'startinsert!']);
+      await this.call('nvim_command', [
+        cursor.col < line.length ? 'startinsert' : 'startinsert!',
+      ]);
     }
     await this.syncMode();
   }
 
   private async syncMode(): Promise<Mode | undefined> {
-    const { mode, blocking } = (await this.call('nvim_get_mode')) as {
+    const {mode, blocking} = (await this.call('nvim_get_mode')) as {
       mode: string;
       blocking: boolean;
     };
@@ -372,7 +470,7 @@ class Nvim {
   }
 
   quit() {
-    this.call('nvim_command', ['qa!']).catch(() => { });
+    this.call('nvim_command', ['qa!']).catch(() => {});
   }
 }
 
@@ -392,12 +490,14 @@ export class NvimEditor extends CustomEditor {
     tui: TUI,
     theme: EditorTheme,
     keybindings: KeybindingsManager,
-    warn: WarningLogger = () => { },
+    warn: WarningLogger = () => {},
   ) {
-    super(tui, theme, keybindings, { embedWorkingStatus: true });
+    super(tui, theme, keybindings, {embedWorkingStatus: true});
     this.kb = keybindings;
     this.nvim = new Nvim(warn, () => this.tui.requestRender());
-    void this.enqueue(() => this.nvim.setText(this.getText(), this.getCursor()));
+    void this.enqueue(() =>
+      this.nvim.setText(this.getText(), this.getCursor()),
+    );
   }
 
   private enqueue(action: () => Promise<unknown>) {
@@ -415,7 +515,7 @@ export class NvimEditor extends CustomEditor {
     void this.enqueue(() => this.nvim.setText(text, cursor));
   }
 
-  override setAutocompleteProvider(): void { }
+  override setAutocompleteProvider(): void {}
 
   override setText(text: string): void {
     super.setText(text);
@@ -502,11 +602,25 @@ export class NvimEditor extends CustomEditor {
     }
     const reservedForNvim =
       (this.mode !== 'INSERT' && this.mode !== 'NORMAL') ||
-      matchesKey(data, 'ctrl+p') || matchesKey(data, 'ctrl+n') ||
-      (this.mode === 'NORMAL' && (matchesKey(data, 'alt+up') ||
-        vimCtrl.some(k => (k !== 'd' || this.getText() !== '') && matchesKey(data, `ctrl+${k}`))));
-    if (!reservedForNvim && (['app.clipboard.pasteImage', 'app.exit',
-        ...this.actionHandlers.keys()] as const).some(a => this.kb.matches(data, a))) {
+      matchesKey(data, 'ctrl+p') ||
+      matchesKey(data, 'ctrl+n') ||
+      (this.mode === 'NORMAL' &&
+        (matchesKey(data, 'alt+up') ||
+          vimCtrl.some(
+            k =>
+              (k !== 'd' || this.getText() !== '') &&
+              matchesKey(data, `ctrl+${k}`),
+          )));
+    if (
+      !reservedForNvim &&
+      (
+        [
+          'app.clipboard.pasteImage',
+          'app.exit',
+          ...this.actionHandlers.keys(),
+        ] as const
+      ).some(a => this.kb.matches(data, a))
+    ) {
       const before = this.getText();
       super.handleInput(data);
       if (this.kb.matches(data, 'app.exit') && this.getText() !== before) {
@@ -514,8 +628,11 @@ export class NvimEditor extends CustomEditor {
       }
       return;
     }
-    if (data !== '\n' && matchesKey(data, 'enter') &&
-        (this.mode === 'NORMAL' || this.mode === 'INSERT')) {
+    if (
+      data !== '\n' &&
+      matchesKey(data, 'enter') &&
+      (this.mode === 'NORMAL' || this.mode === 'INSERT')
+    ) {
       super.handleInput(data);
       this.syncText(this.getText(), true);
       return;
@@ -543,7 +660,7 @@ export class NvimEditor extends CustomEditor {
   /** The private Pi bridge is isolated here; no Pi text-layout internals are used. */
   private get piEditor() {
     return this as unknown as {
-      state: { lines: string[]; cursorLine: number; cursorCol: number };
+      state: {lines: string[]; cursorLine: number; cursorCol: number};
     };
   }
 
@@ -552,45 +669,54 @@ export class NvimEditor extends CustomEditor {
     editor.state.cursorLine = line;
     // Neovim's byte offset is at a UTF-8 character boundary; Pi expects UTF-16.
     editor.state.cursorCol = Buffer.from(editor.state.lines[line] ?? '')
-      .subarray(0, col).toString().length;
+      .subarray(0, col)
+      .toString().length;
   }
 
   private dimensions(width: number) {
-    const padding = Math.min(this.getPaddingX(), Math.max(0, Math.floor((width - 1) / 2)));
-    return { padding, contentWidth: Math.max(1, width - 2 * padding) };
+    const padding = Math.min(
+      this.getPaddingX(),
+      Math.max(0, Math.floor((width - 1) / 2)),
+    );
+    return {padding, contentWidth: Math.max(1, width - 2 * padding)};
   }
 
   override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     // Preserve Pi's transcript drag-to-copy; only a completed click belongs to Neovim.
     if (event.type !== 'click' || event.button !== 'left') return undefined;
     if (event.y > 0 && event.y <= this.nvim.grid.frame.cells.length) {
-      const { padding, contentWidth } = this.dimensions(event.width);
-      const col = Math.max(0, Math.min(contentWidth - 1, event.x - padding)) +
+      const {padding, contentWidth} = this.dimensions(event.width);
+      const col =
+        Math.max(0, Math.min(contentWidth - 1, event.x - padding)) +
         this.nvim.grid.leftColumn(contentWidth);
       this.processNvim(() => this.nvim.click(event.y - 1, col));
     }
-    return { handled: true, focus: true };
+    return {handled: true, focus: true};
   }
 
   override render(width: number): string[] {
-    const { padding, contentWidth } = this.dimensions(width);
+    const {padding, contentWidth} = this.dimensions(width);
     const height = Math.max(5, Math.floor(this.tui.terminal.rows * 0.3));
     const size = `${contentWidth}x${height}`;
     if (size !== this.nvimSize) {
       this.nvimSize = size;
-      this.nvim.resize(contentWidth, height).catch(() => { });
+      this.nvim.resize(contentWidth, height).catch(() => {});
     }
 
-    const { hiddenAbove, hiddenBelow } = this.nvim.grid.frame;
-    const body = this.nvim.grid.render(contentWidth, this.focused).map(line =>
-      ' '.repeat(padding) + line + ' '.repeat(padding));
+    const {hiddenAbove, hiddenBelow} = this.nvim.grid.frame;
+    const body = this.nvim.grid
+      .render(contentWidth, this.focused)
+      .map(line => ' '.repeat(padding) + line + ' '.repeat(padding));
     const label = ` ${this.mode} `;
     const bottom = this.renderBottomBorder(width, hiddenBelow);
     return [
       this.renderTopBorder(width, hiddenAbove),
       ...body,
-      width >= label.length + 2 ?
-        truncateToWidth(bottom, width - label.length - 2, '') + label + this.borderColor('──') : bottom,
+      width >= label.length + 2
+        ? truncateToWidth(bottom, width - label.length - 2, '') +
+          label +
+          this.borderColor('──')
+        : bottom,
     ];
   }
 
@@ -599,7 +725,7 @@ export class NvimEditor extends CustomEditor {
   }
 }
 
-export default function(pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI) {
   let editor: NvimEditor | undefined;
   pi.on('session_start', (_event, ctx) => {
     if (ctx.mode !== 'tui') return;
@@ -610,9 +736,9 @@ export default function(pi: ExtensionAPI) {
       );
     ctx.ui.setEditorComponent(
       (tui, theme, kb) =>
-      (editor = new NvimEditor(tui, theme, kb, message =>
-        ctx.ui.notify(message, 'warning'),
-      )),
+        (editor = new NvimEditor(tui, theme, kb, message =>
+          ctx.ui.notify(message, 'warning'),
+        )),
     );
   });
   pi.on('session_shutdown', (_event, ctx) => {

@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import type {KeybindingsManager} from '@earendil-works/pi-coding-agent';
 import {
-  CURSOR_MARKER, renderFakeCursor, stripTerminalSequences, visibleWidth,
-  type AutocompleteProvider, type Editor, type EditorTheme, type TUI, type TuiMouseEvent,
+  CURSOR_MARKER,
+  renderFakeCursor,
+  stripTerminalSequences,
+  visibleWidth,
+  type AutocompleteProvider,
+  type Editor,
+  type EditorTheme,
+  type TUI,
+  type TuiMouseEvent,
 } from '@earendil-works/pi-tui';
 import {NvimEditor, NvimGrid} from './index.ts';
 
@@ -27,7 +34,9 @@ function selected(text: string): string {
   let reverse = false;
   let result = '';
   // eslint-disable-next-line no-control-regex
-  for (const part of text.replace(/\x1b_[^\x07]*\x07/g, '').split(/(\x1b\[[\d;]*m)/)) {
+  for (const part of text
+    .replace(/\x1b_[^\x07]*\x07/g, '')
+    .split(/(\x1b\[[\d;]*m)/)) {
     if (part.startsWith('\x1b[')) {
       for (const code of part.slice(2, -1).split(';').map(Number)) {
         if (code === 0 || code === 27) reverse = false;
@@ -40,13 +49,18 @@ function selected(text: string): string {
 
 async function withEditor(
   text: string,
-  run: (editor: NvimEditor, draw: (width?: number) => Promise<string[]>) => Promise<void>,
+  run: (
+    editor: NvimEditor,
+    draw: (width?: number) => Promise<string[]>,
+  ) => Promise<void>,
 ): Promise<void> {
   const tui = {
     terminal: {columns: 12, rows: 24},
     requestRender() {},
   } as unknown as TUI;
-  const editor = new NvimEditor(tui, theme, {matches: () => false} as unknown as KeybindingsManager);
+  const editor = new NvimEditor(tui, theme, {
+    matches: () => false,
+  } as unknown as KeybindingsManager);
   const draw = async (width = 12) => {
     editor.render(width);
     await editor['queue'];
@@ -100,8 +114,16 @@ void describe('Neovim rendering', () => {
     await withEditor('abcdefghijklmnopqrstuvwxyz', async (editor, draw) => {
       await keys(editor, '\x1b0V');
       const lines = (await draw()).slice(1, -1);
-      assert.deepEqual(lines.map(plain), ['abcdefghijkl', 'mnopqrstuvwx', 'yz          ']);
-      assert.deepEqual(lines.map(selected), ['bcdefghijkl', 'mnopqrstuvwx', 'yz']);
+      assert.deepEqual(lines.map(plain), [
+        'abcdefghijkl',
+        'mnopqrstuvwx',
+        'yz          ',
+      ]);
+      assert.deepEqual(lines.map(selected), [
+        'bcdefghijkl',
+        'mnopqrstuvwx',
+        'yz',
+      ]);
     });
   });
 
@@ -115,7 +137,8 @@ void describe('Neovim rendering', () => {
   });
 
   void it('keeps selection and cursor aligned after scrolling in both directions', async () => {
-    await withEditor(Array.from({length: 30}, (_, i) => `line ${i + 1}`).join('\n'),
+    await withEditor(
+      Array.from({length: 30}, (_, i) => `line ${i + 1}`).join('\n'),
       async (editor, draw) => {
         await keys(editor, '\x1b0V');
         let lines = await draw();
@@ -127,7 +150,8 @@ void describe('Neovim rendering', () => {
         assert.equal(plain(lines[1]!).trim(), 'line 1');
         assert.equal(selected(lines[2]!).trim(), 'line 2');
         assert.match(plain(lines.at(-1)!), /↓/);
-      });
+      },
+    );
   });
 
   for (const backward of [false, true]) {
@@ -135,7 +159,10 @@ void describe('Neovim rendering', () => {
       await withEditor('abcdefghij\nABCDEFGHIJ', async (editor, draw) => {
         await keys(editor, backward ? '\x1b02lvk6l' : '\x1bgg08lvj6h');
         const lines = (await draw()).slice(1, -1);
-        assert.deepEqual(lines.map(selected), backward ? ['j', 'ABC'] : ['ij', 'AB']);
+        assert.deepEqual(
+          lines.map(selected),
+          backward ? ['j', 'ABC'] : ['ij', 'AB'],
+        );
       });
     });
   }
@@ -150,8 +177,11 @@ void describe('Neovim rendering', () => {
 
   void it('preserves actual blank lines while hiding end-of-buffer filler', async () => {
     await withEditor('abc\n\n', async (_editor, draw) => {
-      assert.deepEqual((await draw()).slice(1, -1).map(plain),
-        ['abc         ', '            ', '            ']);
+      assert.deepEqual((await draw()).slice(1, -1).map(plain), [
+        'abc         ',
+        '            ',
+        '            ',
+      ]);
     });
   });
 
@@ -196,18 +226,41 @@ void describe('Neovim rendering', () => {
   });
 
   void it('matches a fresh full redraw after incremental editing, scrolling, and resizing', async () => {
-    const text = Array.from({length: 40}, (_, i) => `${i}: 界 e\u0301 abcdefghijklmnopqrstuvwxyz`)
-      .join('\n');
+    const text = Array.from(
+      {length: 40},
+      (_, i) => `${i}: 界 e\u0301 abcdefghijklmnopqrstuvwxyz`,
+    ).join('\n');
     await withEditor(text, async (editor, draw) => {
       await keys(editor, '\x1b');
-      for (const [i, input] of ['gg', 'V', '20j', 'o', '5k', 'v', 'G', '0',
-        '\x16', '10k', '5l', 'y', 'gg', 'x', 'G', 'dd', 'u'].entries()) {
+      for (const [i, input] of [
+        'gg',
+        'V',
+        '20j',
+        'o',
+        '5k',
+        'v',
+        'G',
+        '0',
+        '\x16',
+        '10k',
+        '5l',
+        'y',
+        'gg',
+        'x',
+        'G',
+        'dd',
+        'u',
+      ].entries()) {
         await keys(editor, input);
         const width = [12, 30, 16][i % 3]!;
         const incremental = await draw(width);
         await editor['nvim'].call('nvim_command', ['redraw!']);
         await editor['nvim'].call('nvim_eval', ['1']);
-        assert.deepEqual(editor.render(width), incremental, `after ${input}, width ${width}`);
+        assert.deepEqual(
+          editor.render(width),
+          incremental,
+          `after ${input}, width ${width}`,
+        );
       }
     });
   });
@@ -216,11 +269,20 @@ void describe('Neovim rendering', () => {
     await withEditor('abcdefghijklmnopqrstuvwxyz', async (editor, draw) => {
       editor.setPaddingX(2);
       await draw(16);
-      const event = {type: 'click', button: 'left', x: 5, y: 2, width: 16} as TuiMouseEvent;
+      const event = {
+        type: 'click',
+        button: 'left',
+        x: 5,
+        y: 2,
+        width: 16,
+      } as TuiMouseEvent;
       assert.deepEqual(editor.handleMouse(event), {handled: true, focus: true});
       await editor['queue'];
       assert.deepEqual(editor.getCursor(), {line: 0, col: 15});
-      assert.deepEqual(await editor['nvim'].call('nvim_win_get_cursor', [0]), [1, 15]);
+      assert.deepEqual(
+        await editor['nvim'].call('nvim_win_get_cursor', [0]),
+        [1, 15],
+      );
       assert.equal(editor.handleMouse({...event, type: 'drag'}), undefined);
     });
   });
@@ -228,8 +290,15 @@ void describe('Neovim rendering', () => {
   void it('ignores Pi autocomplete providers', async () => {
     await withEditor('/modx', async (editor, draw) => {
       (editor as Editor).setAutocompleteProvider({
-        getSuggestions: async () => ({items: [{value: 'model', label: 'model'}], prefix: '/mod'}),
-        applyCompletion: () => ({lines: ['/model'], cursorLine: 0, cursorCol: 6}),
+        getSuggestions: async () => ({
+          items: [{value: 'model', label: 'model'}],
+          prefix: '/mod',
+        }),
+        applyCompletion: () => ({
+          lines: ['/model'],
+          cursorLine: 0,
+          cursorCol: 6,
+        }),
       } as AutocompleteProvider);
       await keys(editor, '\x1b04li\x04');
       assert.equal((await draw(30)).length, 3);
@@ -255,7 +324,10 @@ void describe('Neovim rendering', () => {
       editor.insertTextAtCursor('é');
       await editor['queue'];
       assert.equal(editor.getText(), '界é界z');
-      assert.deepEqual(await editor['nvim'].call('nvim_win_get_cursor', [0]), [1, 5]);
+      assert.deepEqual(
+        await editor['nvim'].call('nvim_win_get_cursor', [0]),
+        [1, 5],
+      );
       const line = (await draw())[1]!;
       assert.equal(plain(line.split(CURSOR_MARKER)[0]!), '界é');
       await keys(editor, 'X');
@@ -275,22 +347,30 @@ void describe('Neovim rendering', () => {
   });
 
   void it('resizes vertically and keeps the hardware cursor on screen', async () => {
-    await withEditor(Array.from({length: 30}, (_, i) => String(i)).join('\n'),
+    await withEditor(
+      Array.from({length: 30}, (_, i) => String(i)).join('\n'),
       async (editor, draw) => {
         assert.equal((await draw()).length, 9);
         (editor['tui'].terminal as {rows: number}).rows = 40;
         const lines = await draw();
         assert.equal(lines.length, 14);
         assert.ok(lines.at(-2)!.includes(CURSOR_MARKER));
-      });
+      },
+    );
   });
 
   void it('never overflows narrow widths, including half-wide characters', async () => {
     await withEditor('界界界界界界界', async (_editor, draw) => {
       for (const width of [1, 2, 5, 11, 12, 20]) {
         const lines = await draw(width);
-        assert.ok(lines.every(line => visibleWidth(line) <= width), JSON.stringify(lines));
-        assert.equal(lines.filter(line => line.includes(CURSOR_MARKER)).length, 1);
+        assert.ok(
+          lines.every(line => visibleWidth(line) <= width),
+          JSON.stringify(lines),
+        );
+        assert.equal(
+          lines.filter(line => line.includes(CURSOR_MARKER)).length,
+          1,
+        );
       }
     });
   });
@@ -317,13 +397,19 @@ void describe('UI grid protocol', () => {
       const grid = new NvimGrid();
       grid.update([
         ['grid_resize', [1, 3, 4]],
-        ...['abc', 'def', 'ghi', 'jkl'].map((text, row): [string, ...unknown[][]] =>
-          ['grid_line', [1, row, 0, [...text].map(char => [char, 0])]]),
+        ...['abc', 'def', 'ghi', 'jkl'].map(
+          (text, row): [string, ...unknown[][]] => [
+            'grid_line',
+            [1, row, 0, [...text].map(char => [char, 0])],
+          ],
+        ),
         ['grid_scroll', [1, 0, 4, 1, 3, delta, 0]],
         ['flush', []],
       ]);
-      assert.deepEqual(grid.render(3, false).map(plain), delta > 0 ?
-        ['aef', 'dhi', 'gkl', 'jkl'] : ['abc', 'dbc', 'gef', 'jhi']);
+      assert.deepEqual(
+        grid.render(3, false).map(plain),
+        delta > 0 ? ['aef', 'dhi', 'gkl', 'jkl'] : ['abc', 'dbc', 'gef', 'jhi'],
+      );
     });
   }
 
@@ -339,20 +425,35 @@ void describe('UI grid protocol', () => {
     assert.equal(selected(grid.render(3, false)[0]!), 'xxx');
     grid.update([['flush', []]]);
     assert.equal(selected(grid.render(3, false)[0]!), '');
-    grid.update([['grid_clear', [1]], ['flush', []]]);
+    grid.update([
+      ['grid_clear', [1]],
+      ['flush', []],
+    ]);
     assert.equal(plain(grid.render(3, false)[0]!), '   ');
   });
 
   void it('keeps cursor state atomic and suppresses it while Neovim is busy', () => {
     const grid = new NvimGrid();
-    grid.update([['grid_resize', [1, 3, 1]], ['flush', []]]);
+    grid.update([
+      ['grid_resize', [1, 3, 1]],
+      ['flush', []],
+    ]);
     const before = grid.render(3, true);
-    grid.update([['grid_cursor_goto', [1, 0, 2]], ['busy_start', []]]);
+    grid.update([
+      ['grid_cursor_goto', [1, 0, 2]],
+      ['busy_start', []],
+    ]);
     assert.deepEqual(grid.render(3, true), before);
     grid.update([['flush', []]]);
     assert.ok(!grid.render(3, true)[0]!.includes(CURSOR_MARKER));
     assert.ok(!grid.render(3, true)[0]!.includes(renderFakeCursor(' ')));
-    grid.update([['busy_stop', []], ['flush', []]]);
-    assert.equal(plain(grid.render(3, true)[0]!.split(CURSOR_MARKER)[0]!), '  ');
+    grid.update([
+      ['busy_stop', []],
+      ['flush', []],
+    ]);
+    assert.equal(
+      plain(grid.render(3, true)[0]!.split(CURSOR_MARKER)[0]!),
+      '  ',
+    );
   });
 });
