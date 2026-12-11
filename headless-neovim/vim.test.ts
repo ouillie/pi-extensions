@@ -936,6 +936,8 @@ void describe('Terminal key translation', () => {
     {data: '\x1b[999;5u', expected: 'hello'},
     {data: '\x1b[57441u', expected: 'hello'},
     {data: '\x1b[57376u', expected: 'hello'},
+    {data: '\x1b[120;9u', expected: 'hello'},
+    {data: '\x1b[120;13u', expected: 'hello'},
     {data: '\x1b[97u', expected: 'helloa'},
     {data: '\x1b[97:65;2u', expected: 'helloA'},
     {data: '\x1b[27;2;65~', expected: 'helloA'},
@@ -963,6 +965,21 @@ void describe('Terminal key translation', () => {
       }
     });
   }
+
+  void it('ignores unhandled Super shortcuts in Normal mode instead of treating them as Shift', async () => {
+    const editor = testEditor();
+    try {
+      editor.setText('hello');
+      await settle(editor);
+      for (const data of ['\x1b', '\x1b[120;9u', '\x1b[100;9u']) {
+        editor.handleInput(data);
+        await settle(editor);
+      }
+      assert.equal(editor.getText(), 'hello');
+    } finally {
+      editor.dispose();
+    }
+  });
 });
 
 void describe('Cursor synchronization', () => {

@@ -426,6 +426,7 @@ class Nvim {
       // Keep a trailing '+' intact when it is the key itself.
       const parts = key.split(/\+(?=.)/);
       const name = parts.pop()!;
+      if (parts.includes('super')) return this.syncMode();
       const aliases: Record<string, string> = {
         escape: 'Esc',
         enter: 'CR',
