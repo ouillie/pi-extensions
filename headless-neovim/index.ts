@@ -229,6 +229,7 @@ class Nvim {
   readonly grid = new NvimGrid();
   lines = [''];
   cursor = [0, 0];
+  canSubmit = true;
   private redraw: () => void;
 
   constructor(warn: WarningLogger, redraw: () => void) {
@@ -397,6 +398,7 @@ class Nvim {
       mode: string;
       blocking: boolean;
     };
+    this.canSubmit = !blocking && /^(?:n|i|Rv?)$/.test(mode);
     return blocking ? undefined : this.modeLabel(mode);
   }
 
@@ -660,11 +662,9 @@ export class NvimEditor extends CustomEditor {
       }
       return;
     }
-    if (
-      data !== '\n' &&
-      matchesKey(data, 'enter') &&
-      (this.mode === 'NORMAL' || this.mode === 'INSERT')
-    ) {
+    if (data !== '\n' && matchesKey(data, 'enter') && this.nvim.canSubmit) {
+      // Pi treats `\` before the cursor as a line continuation, which only applies in Insert mode.
+      if (this.mode === 'NORMAL') this.piEditor.state.cursorCol = 0;
       super.handleInput(data);
       return this.syncText(this.getText(), true);
     }

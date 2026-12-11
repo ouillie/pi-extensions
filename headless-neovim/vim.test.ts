@@ -502,6 +502,35 @@ void describe('Normal mode', () => {
 
     void it('submits on Enter', async () => {
       await expectEdit('abc', {line: 0, column: 0}, '\r', submitted('abc'));
+      await expectEdit(
+        'C:\\\\',
+        {line: 0, column: 3},
+        '\r',
+        submitted('C:\\\\'),
+      );
+      await expectEdit(
+        'foo\\bar',
+        {line: 0, column: 4},
+        '\r',
+        submitted('foo\\bar'),
+      );
+    });
+
+    void it('does not submit when Enter completes a pending Vim command', async () => {
+      await expectEdit('a b', {line: 0, column: 1}, 'r\r', unsubmitted('a\nb'));
+      await expectEdit(
+        'abc\ndef\nghi',
+        {line: 0, column: 0},
+        'd\r',
+        unsubmitted('ghi'),
+      );
+      await expectEdit(
+        'a\nb\nc',
+        {line: 0, column: 0},
+        '2\rx',
+        unsubmitted('a\nb\n'),
+      );
+      await expectEdit('abc', {line: 0, column: 0}, 'f\rx', unsubmitted('bc'));
     });
 
     void it('submits after a Normal-mode command enters Insert mode', async () => {
@@ -516,12 +545,18 @@ void describe('Normal mode', () => {
 });
 
 void describe('Insert mode', () => {
-  void it('submits on Enter', async () => {
+  void it('submits on Enter and preserves backslash continuation', async () => {
     await expectEdit(
       'abc',
       {line: 0, column: 0},
       ['i', '\r'],
       submitted('abc'),
+    );
+    await expectEdit(
+      'abc',
+      {line: 0, column: 2},
+      'A\\\rZ',
+      unsubmitted('abc\nZ'),
     );
   });
 
