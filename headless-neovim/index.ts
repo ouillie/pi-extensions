@@ -233,30 +233,30 @@ class Nvim {
     await this.call('nvim_ui_attach', [80, 7, {
       ext_linegrid: true, ext_hlstate: true, ext_messages: true, ext_termcolors: true,
     }]);
-    await this.call('nvim_command', [
-      'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
-      'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
-      'wrap linebreak breakindent& showbreak= scrolloff=0',
+    await this.call('nvim_exec2', [
+      [
+        'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
+        'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
+        'wrap linebreak breakindent& showbreak= scrolloff=0',
+        'highlight Visual guifg=NONE guibg=NONE gui=reverse',
+        // Disable command-line entry and certain quit, suspend, file, and window-related commands
+        // which don't make sense to support in a prompt editor.
+        ...[
+          ':', '/', '?', 'q:', 'q/', 'q?',
+          'ZZ', 'ZQ', '<C-Z>',
+          'gf', 'gF', '[f', ']f', '<C-^>', 'K',
+          ...[
+            's', 'S', '<C-S>', 'v', '<C-V>', 'n', '<C-N>', '^', '<C-^>',
+            'q', '<C-Q>',
+            'f', 'F', '<C-F>', 'd', '<C-D>', 'i', '<C-I>', ']', '<C-]>', '}',
+            'gf', 'gF', 'g]', 'g<C-]>', 'g}',
+            '<C-G>f', '<C-G>F', '<C-G>]', '<C-G><C-]>', '<C-G>}',
+          ].map(key => `<C-W>${key}`),
+        ].map(key => `noremap ${key} <Nop>`),
+        'startinsert!',
+      ].join('\n'),
+      {},
     ]);
-    await this.call('nvim_command', ['highlight Visual guifg=NONE guibg=NONE gui=reverse']);
-    // Disable command-line entry and certain quit, suspend, file, and window-related commands
-    // which don't make sense to support in a prompt editor.
-    for (const key of [
-      ':', '/', '?', 'q:', 'q/', 'q?',
-      'ZZ', 'ZQ', '<C-Z>',
-      'gf', 'gF', '[f', ']f', '<C-^>', 'K',
-      ...[
-        's', 'S', '<C-S>', 'v', '<C-V>', 'n', '<C-N>', '^', '<C-^>',
-        'q', '<C-Q>',
-        'f', 'F', '<C-F>', 'd', '<C-D>', 'i', '<C-I>', ']', '<C-]>', '}',
-        'gf', 'gF', 'g]', 'g<C-]>', 'g}',
-        '<C-G>f', '<C-G>F', '<C-G>]', '<C-G><C-]>', '<C-G>}',
-      ].map(key => `<C-W>${key}`),
-    ]) {
-      await this.call('nvim_command', [`noremap ${key} <Nop>`]);
-    }
-    await this.call('nvim_command', ['enew']);
-    await this.call('nvim_command', ['startinsert!']);
   }
 
   async setText(text: string, cursor?: { line: number; col: number }) {
