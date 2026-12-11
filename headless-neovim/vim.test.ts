@@ -742,25 +742,26 @@ void describe('Ctrl-D synchronization', () => {
     );
   });
 
-  void it('cancels a pending Normal-mode command before synchronizing', async () => {
-    const editor = testEditor();
-    try {
-      editor.setText('abc');
-      await settle(editor);
-      editor.handleInput('\x1b');
-      await settle(editor);
-      editor.handleInput('0');
-      await settle(editor);
-      editor.handleInput('r');
-      await settle(editor);
-      editor.handleInput('\x1b[100;6u');
-      await settle(editor);
-      assert.deepEqual(
-        await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
-        ['bc'],
-      );
-    } finally {
-      editor.dispose();
+  void it('cancels pending commands and submodes and clamps cursor on synchronize', async () => {
+    for (const [initial, setup, expected] of [
+      ['abc', ['0', 'r', '\x1b[100;6u', 'l', 'x'], 'b'],
+      ['abc', ['0', 'd', '\x1b[100;6u', 'l'], 'bc'],
+      ['ab', ['$', '\x1b[100;6u', '\x1b[100;6u'], ''],
+      ['abc', ['0', 'v', 'l', '\x1b[100;6u'], 'ac'],
+    ] as const) {
+      const editor = testEditor();
+      try {
+        editor.setText(initial);
+        await settle(editor);
+        for (const data of ['\x1b', ...setup]) {
+          editor.handleInput(data);
+          await settle(editor);
+        }
+        assert.equal(editor.getText(), expected);
+        assert.equal(editor['mode'], 'NORMAL');
+      } finally {
+        editor.dispose();
+      }
     }
   });
 

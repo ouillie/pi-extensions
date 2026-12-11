@@ -393,9 +393,9 @@ class Nvim {
   async setText(text: string, cursor?: {line: number; col: number}) {
     const lines = text.split('\n');
     await this.ready;
-    // Cancel any command synchronously waiting for another key by sending Escape
-    // before using deferred APIs.
-    if (cursor || !(await this.syncMode())) {
+    // Cancel any pending command or submode by sending Escape before using deferred APIs.
+    if (!cursor) await this.syncMode();
+    if (cursor || !this.canSubmit) {
       await this.call('nvim_input', ['\x1b']);
     }
     await this.call('nvim_buf_set_lines', [0, 0, -1, true, lines]);
@@ -409,7 +409,7 @@ class Nvim {
         cursor.col < line.length ? 'startinsert' : 'startinsert!',
       ]);
     }
-    await this.syncMode();
+    return this.syncMode();
   }
 
   private async syncMode(): Promise<Mode | undefined> {
@@ -543,7 +543,7 @@ export class NvimEditor extends CustomEditor {
     this.syncGeneration++;
     const cursor = startInsert ? this.getCursor() : undefined;
     if (startInsert) this.mode = 'INSERT';
-    return this.nvim.setText(text, cursor);
+    return this.runNvim(() => this.nvim.setText(text, cursor));
   }
 
   override setAutocompleteProvider(): void {}
