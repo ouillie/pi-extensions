@@ -105,10 +105,10 @@ export class NvimGrid {
             break;
           }
           case 'hl_attr_define': {
-            const [id, attrs, , info] = args as [
+            const [id, , attrs, info] = args as [
               number,
-              Record<string, number | boolean>,
               unknown,
+              Record<string, number | boolean>,
               {ui_name?: string}[],
             ];
             const codes = ['0'];
@@ -127,9 +127,7 @@ export class NvimGrid {
             ] as const) {
               const color = attrs[name];
               if (typeof color === 'number' && color >= 0)
-                codes.push(
-                  `${code};2;${(color >> 16) & 255};${(color >> 8) & 255};${color & 255}`,
-                );
+                codes.push(`${code};5;${color}`);
             }
             this.highlights.set(id, {
               ansi: `\x1b[${codes.join(';')}m`,
@@ -316,7 +314,14 @@ class Nvim {
         'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
           'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
           'wrap linebreak breakindent& showbreak= scrolloff=0',
-        'highlight Visual guifg=NONE guibg=NONE gui=reverse',
+        // Use the terminal's default 16-color palette
+        // to seamlessly adapt to light / dark terminal color schemes.
+        'highlight Visual ctermfg=NONE ctermbg=NONE cterm=reverse',
+        // Start the built-in Markdown treesitter for syntax highlighting.
+        'lua vim.treesitter.start(0, "markdown")',
+        // Unlink `@markup.raw.block`
+        // so Treesitter does not paint over nested code fence highlighting.
+        'highlight link @markup.raw.block NONE',
         // Disable command-line entry and certain quit, suspend, file, and window-related commands
         // which don't make sense to support in a prompt editor.
         ...[

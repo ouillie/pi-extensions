@@ -14,8 +14,11 @@ backed by headless [Neovim].
 - From normal mode, `Ctrl+v` enters visual block mode as normal in Vim.
   From insert mode, `Ctrl+v` can be used to paste images as normal in Pi.
 
+Uses Neovim's built-in Markdown syntax highlighting based on [Tree-sitter].
+
 [Pi]: https://pi.dev/
 [Neovim]: https://neovim.io/
+[Tree-sitter]: https://tree-sitter.github.io/tree-sitter/
 
 ## Use
 

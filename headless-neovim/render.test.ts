@@ -371,6 +371,15 @@ void describe('Neovim rendering', () => {
       }
     });
   });
+
+  void it('highlights Markdown using terminal palette colors rather than 24-bit RGB', async () => {
+    await withEditor('# Title\n`code`', async (_editor, draw) => {
+      const lines = (await draw(20)).slice(1, -1);
+      assert.ok(lines[0]!.includes('\x1b[0;1m#'));
+      assert.ok(lines[1]!.includes('\x1b[0;38;5;14m`'));
+      assert.ok(lines.every(line => !line.includes('38;2;')));
+    });
+  });
 });
 
 void describe('UI grid protocol', () => {
@@ -378,7 +387,7 @@ void describe('UI grid protocol', () => {
     const grid = new NvimGrid();
     grid.update([
       ['grid_resize', [1, 4, 1]],
-      ['hl_attr_define', [1, {reverse: true}, {}, []]],
+      ['hl_attr_define', [1, {}, {reverse: true}, []]],
       ['grid_line', [1, 0, 0, [['a', 1], ['b'], [' ', 0, 2]]]],
       ['flush', []],
     ]);
@@ -414,7 +423,7 @@ void describe('UI grid protocol', () => {
     const grid = new NvimGrid();
     grid.update([
       ['grid_resize', [1, 3, 1]],
-      ['hl_attr_define', [1, {reverse: true}, {}, []]],
+      ['hl_attr_define', [1, {}, {reverse: true}, []]],
       ['grid_line', [1, 0, 0, [['x', 1, 3]]]],
       ['flush', []],
     ]);
