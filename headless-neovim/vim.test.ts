@@ -400,6 +400,7 @@ void describe('Normal mode', () => {
 
   void describe('window-opening and quitting commands', () => {
     for (const suffix of [
+      ':',
       's',
       'S',
       '\x13',
@@ -471,14 +472,21 @@ void describe('Normal mode', () => {
       ':',
       '/',
       '?',
+      '!',
+      '!!',
       'q:',
       'q/',
       'q?',
+      '"=',
+      '@=',
+      'gQ',
       'ZZ',
       'ZQ',
+      'ZR',
       '\x1a',
       'gf',
       'gF',
+      'gx',
       '[f',
       ']f',
       '\x1e',
@@ -612,10 +620,33 @@ void describe('Insert mode', () => {
       editor.dispose();
     }
   });
+
+  void it('ignores expression-register command-line entry while preserving Ctrl-R registers', async () => {
+    for (const prefix of ['', '\x12', '\x0f', '\x10']) {
+      await expectEdit(
+        'abc',
+        {line: 0, column: 2},
+        ['A', `\x12${prefix}=Z`],
+        unsubmitted('abcZ'),
+      );
+    }
+    await expectEdit(
+      'abc',
+      {line: 0, column: 0},
+      ['R', '\x12=Z'],
+      unsubmitted('Zbc'),
+    );
+    await expectEdit(
+      'abc',
+      {line: 0, column: 0},
+      ['"ayiwA', '\x12a'],
+      unsubmitted('abcabc'),
+    );
+  });
 });
 
 void describe('Visual mode', () => {
-  for (const key of ['K', '\x1a']) {
+  for (const key of ['!', '"=', 'gx', 'K', '\x1a']) {
     void it(`silently ignores ${JSON.stringify(key)} without losing the selection`, async () => {
       await expectEdit(
         'abc',
