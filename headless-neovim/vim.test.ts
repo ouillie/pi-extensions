@@ -499,6 +499,23 @@ void describe('Insert mode', () => {
       ['A', '\n', 'Z'],
       unsubmitted('abc\nZ'),
     );
+    await expectEdit(
+      'abc',
+      {line: 0, column: 2},
+      ['A', 'Y', '\n', 'Z', '\x1b', 'u'],
+      unsubmitted('abc'),
+    );
+    const editor = testEditor();
+    try {
+      await settle(editor);
+      for (const data of ['abc', '\x1b[13;2u', 'Z', '\x1b', 'u']) {
+        editor.handleInput(data);
+        await settle(editor);
+      }
+      assert.equal(editor.getText(), '');
+    } finally {
+      editor.dispose();
+    }
   });
 });
 

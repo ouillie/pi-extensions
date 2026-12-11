@@ -508,14 +508,9 @@ export class NvimEditor extends CustomEditor {
       }
       return;
     }
-    const isEnter = matchesKey(data, 'enter');
-    if (isEnter && (this.mode === 'NORMAL' || this.mode === 'INSERT')) {
+    if (data !== '\n' && matchesKey(data, 'enter') &&
+        (this.mode === 'NORMAL' || this.mode === 'INSERT')) {
       super.handleInput(data);
-      this.syncText(this.getText(), true);
-      return;
-    }
-    if (this.mode === 'INSERT' && matchesKey(data, 'shift+enter')) {
-      super.handleInput('\n');
       this.syncText(this.getText(), true);
       return;
     }
