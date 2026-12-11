@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import type {KeybindingsManager} from '@earendil-works/pi-coding-agent';
 import {
-  CURSOR_MARKER, renderFakeCursor, SelectList, stripTerminalSequences, visibleWidth,
-  type EditorTheme, type TUI, type TuiMouseEvent,
+  CURSOR_MARKER, renderFakeCursor, stripTerminalSequences, visibleWidth,
+  type AutocompleteProvider, type Editor, type EditorTheme, type TUI, type TuiMouseEvent,
 } from '@earendil-works/pi-tui';
 import {NvimEditor, NvimGrid} from './index.ts';
 
@@ -225,17 +225,15 @@ void describe('Neovim rendering', () => {
     });
   });
 
-  void it('keeps Pi completion rows outside the text viewport and mode border', async () => {
-    await withEditor('abc', async (editor, draw) => {
-      const bridge = editor['piEditor'];
-      bridge.autocompleteState = 'prefix';
-      bridge.autocompleteList = new SelectList([{value: 'example', label: 'example'}], 5,
-        theme.selectList);
-      const lines = await draw(30);
-      assert.match(plain(lines[2]!), / INSERT ──$/);
-      assert.match(plain(lines[3]!), /example/);
-      assert.equal(bridge.renderedVisibleLineCount, 1);
-      assert.equal(bridge.renderedAutocompleteHeight, 1);
+  void it('ignores Pi autocomplete providers', async () => {
+    await withEditor('/modx', async (editor, draw) => {
+      (editor as Editor).setAutocompleteProvider({
+        getSuggestions: async () => ({items: [{value: 'model', label: 'model'}], prefix: '/mod'}),
+        applyCompletion: () => ({lines: ['/model'], cursorLine: 0, cursorCol: 6}),
+      } as AutocompleteProvider);
+      await keys(editor, '\x1b04li\x04');
+      assert.equal((await draw(30)).length, 3);
+      assert.equal(editor.isShowingAutocomplete(), false);
     });
   });
 

@@ -17,7 +17,6 @@ import {
   renderFakeCursor,
   truncateToWidth,
   type EditorTheme,
-  type SelectList,
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
@@ -411,6 +410,8 @@ export class NvimEditor extends CustomEditor {
     void this.enqueue(() => this.nvim.setText(text, cursor));
   }
 
+  override setAutocompleteProvider(): void { }
+
   override setText(text: string): void {
     super.setText(text);
     this.syncText(this.getText(), true);
@@ -530,7 +531,6 @@ export class NvimEditor extends CustomEditor {
       const changed = this.getText() !== snapshotted.text;
       // Pi is a submission/shortcut bridge, not a second editor of Neovim's text.
       // Its setText() would normalize tabs and build a redundant undo history.
-      this.piEditor.cancelAutocomplete();
       this.piEditor.state.lines = snapshotted.text.split('\n');
       this.moveCursorTo(snapshotted.line, snapshotted.col);
       if (changed) this.onChange?.(snapshotted.text);
@@ -542,11 +542,6 @@ export class NvimEditor extends CustomEditor {
   private get piEditor() {
     return this as unknown as {
       state: { lines: string[]; cursorLine: number; cursorCol: number };
-      autocompleteState: unknown;
-      autocompleteList?: SelectList;
-      renderedVisibleLineCount: number;
-      renderedAutocompleteHeight: number;
-      cancelAutocomplete(): void;
     };
   }
 
@@ -564,11 +559,9 @@ export class NvimEditor extends CustomEditor {
   }
 
   override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    const count = this.piEditor.renderedVisibleLineCount;
-    if (event.y >= count + 2) return super.handleMouse(event);
     // Preserve Pi's transcript drag-to-copy; only a completed click belongs to Neovim.
     if (event.type !== 'click' || event.button !== 'left') return undefined;
-    if (event.y > 0 && event.y <= count) {
+    if (event.y > 0 && event.y <= this.nvim.grid.frame.cells.length) {
       const { padding, contentWidth } = this.dimensions(event.width);
       const col = Math.max(0, Math.min(contentWidth - 1, event.x - padding)) +
         this.nvim.grid.leftColumn(contentWidth);
@@ -589,10 +582,6 @@ export class NvimEditor extends CustomEditor {
     const { hiddenAbove, hiddenBelow } = this.nvim.grid.frame;
     const body = this.nvim.grid.render(contentWidth, this.focused).map(line =>
       ' '.repeat(padding) + line + ' '.repeat(padding));
-    const editor = this.piEditor;
-    const menu = editor.autocompleteState ? editor.autocompleteList?.render(contentWidth) ?? [] : [];
-    editor.renderedVisibleLineCount = body.length;
-    editor.renderedAutocompleteHeight = menu.length;
     const label = ` ${this.mode} `;
     const bottom = this.renderBottomBorder(width, hiddenBelow);
     return [
@@ -600,8 +589,6 @@ export class NvimEditor extends CustomEditor {
       ...body,
       width >= label.length + 2 ?
         truncateToWidth(bottom, width - label.length - 2, '') + label + this.borderColor('──') : bottom,
-      ...menu.map(line => ' '.repeat(padding) +
-        truncateToWidth(line, contentWidth, '', true) + ' '.repeat(padding)),
     ];
   }
 
