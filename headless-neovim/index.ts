@@ -152,13 +152,12 @@ export class NvimGrid {
             break;
           case 'flush': {
             // Trim Neovim's filler, not whitespace: real trailing blank lines must remain.
-            const end = this.cells.findIndex(row =>
-              row.every(([, id]) => this.highlights.get(id)?.endOfBuffer),
-            );
+            const end =
+              this.cells.findLastIndex(row =>
+                row.some(([, id]) => !this.highlights.get(id)?.endOfBuffer),
+              ) + 1;
             this.frame = {
-              cells: this.cells
-                .slice(0, end < 0 ? undefined : end)
-                .map(row => row.slice()),
+              cells: this.cells.slice(0, end).map(row => row.slice()),
               highlights: new Map(this.highlights),
               cursor: this.cursor,
               busy: this.busy,
@@ -313,7 +312,7 @@ class Nvim {
       [
         'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
           'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
-          'wrap linebreak breakindent& showbreak= scrolloff=0',
+          'wrap linebreak breakindent& showbreak= fillchars=eob:\\  scrolloff=0',
         // Use the terminal's default 16-color palette
         // to seamlessly adapt to light / dark terminal color schemes.
         'highlight Visual ctermfg=NONE ctermbg=NONE cterm=reverse',

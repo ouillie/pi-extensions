@@ -180,6 +180,15 @@ void describe('Neovim rendering', () => {
         '            ',
       ]);
     });
+    await withEditor('alpha alpine al', async (editor, draw) => {
+      await draw(30);
+      await keys(editor, '\x0e');
+      const lines = (await draw(30)).slice(1, -1).map(plain);
+      assert.equal(lines.length, 3);
+      assert.ok(lines.every(line => !line.includes('~')));
+      assert.match(lines[1]!, /^\s+alpha\s+$/);
+      assert.match(lines[2]!, /^\s+alpine\s+$/);
+    });
   });
 
   void it('keeps Unicode and cursor cells intact', async () => {
