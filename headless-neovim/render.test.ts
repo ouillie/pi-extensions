@@ -33,9 +33,10 @@ function plain(text: string): string {
 function selected(text: string): string {
   let reverse = false;
   let result = '';
-  // eslint-disable-next-line no-control-regex
   for (const part of text
+    // eslint-disable-next-line no-control-regex
     .replace(/\x1b_[^\x07]*\x07/g, '')
+    // eslint-disable-next-line no-control-regex
     .split(/(\x1b\[[\d;]*m)/)) {
     if (part.startsWith('\x1b[')) {
       for (const code of part.slice(2, -1).split(';').map(Number)) {
@@ -103,8 +104,7 @@ void describe('Neovim rendering', () => {
     await withEditor('abc', async (editor, draw) => {
       await keys(editor, '\x1b0vl');
       const line = (await draw())[1]!;
-      // Neovim leaves the cursor cell unstyled: the hardware cursor reverses it.
-      assert.equal(selected(line), 'a');
+      assert.equal(selected(line), 'ab');
       assert.equal(plain(line.split(CURSOR_MARKER)[0]!), 'a');
       assert.equal(plain(line), 'abc         ');
     });
@@ -120,7 +120,7 @@ void describe('Neovim rendering', () => {
         'yz          ',
       ]);
       assert.deepEqual(lines.map(selected), [
-        'bcdefghijkl',
+        'abcdefghijkl',
         'mnopqrstuvwx',
         'yz',
       ]);
@@ -131,7 +131,7 @@ void describe('Neovim rendering', () => {
     await withEditor('abcdefghijklmnopqrstuvwxyz', async (editor, draw) => {
       await keys(editor, '\x1b010lv5l');
       const lines = (await draw()).slice(1, -1);
-      assert.deepEqual(lines.map(selected), ['kl', 'mno', '']);
+      assert.deepEqual(lines.map(selected), ['kl', 'mnop', '']);
       assert.equal(plain(lines[1]!.split(CURSOR_MARKER)[0]!), 'mno');
     });
   });
@@ -143,10 +143,10 @@ void describe('Neovim rendering', () => {
         await keys(editor, '\x1b0V');
         let lines = await draw();
         assert.match(plain(lines[0]!), /↑/);
-        assert.equal(selected(lines.at(-2)!), 'ine 30');
+        assert.equal(selected(lines.at(-2)!), 'line 30');
         assert.equal(plain(lines.at(-2)!).trim(), 'line 30');
         await keys(editor, 'gg');
-        lines = await draw();
+        lines = await draw(16);
         assert.equal(plain(lines[1]!).trim(), 'line 1');
         assert.equal(selected(lines[2]!).trim(), 'line 2');
         assert.match(plain(lines.at(-1)!), /↓/);
@@ -159,10 +159,7 @@ void describe('Neovim rendering', () => {
       await withEditor('abcdefghij\nABCDEFGHIJ', async (editor, draw) => {
         await keys(editor, backward ? '\x1b02lvk6l' : '\x1bgg08lvj6h');
         const lines = (await draw()).slice(1, -1);
-        assert.deepEqual(
-          lines.map(selected),
-          backward ? ['j', 'ABC'] : ['ij', 'AB'],
-        );
+        assert.deepEqual(lines.map(selected), ['ij', 'ABC']);
       });
     });
   }
@@ -171,7 +168,7 @@ void describe('Neovim rendering', () => {
     await withEditor('abcdefghij\nABCDEFGHIJ', async (editor, draw) => {
       await keys(editor, '\x1bgg02l\x16j2l');
       const lines = (await draw()).slice(1, -1);
-      assert.deepEqual(lines.map(selected), ['cde', 'CD']);
+      assert.deepEqual(lines.map(selected), ['cde', 'CDE']);
     });
   });
 
@@ -190,7 +187,7 @@ void describe('Neovim rendering', () => {
       await keys(editor, '\x1b0v3l');
       const line = (await draw())[1]!;
       assert.equal(plain(line).trimEnd(), 'a界e\u0301🙂z');
-      assert.equal(selected(line), 'a界e\u0301');
+      assert.equal(selected(line), 'a界e\u0301🙂');
       assert.equal(visibleWidth(plain(line.split(CURSOR_MARKER)[0]!)), 4);
       assert.equal(visibleWidth(line), 12);
     });
