@@ -38,7 +38,7 @@ type Highlight = {ansi: string; endOfBuffer: boolean};
 
 /** A single Neovim UI grid, with no knowledge of buffer lines or selections. */
 export class NvimGrid {
-  private cells: Cell[][] = [];
+  private cells: Cell[][] = [[[' ', 0]]];
   private highlights = new Map<number, Highlight>();
   private cursor = [0, 0];
   private busy = false;
@@ -46,7 +46,7 @@ export class NvimGrid {
   private hiddenBelow = 0;
   // Publish only complete frames; RPC notifications can split a redraw across batches.
   frame = {
-    cells: [] as Cell[][],
+    cells: [[[' ', 0]]] as Cell[][],
     highlights: new Map<number, Highlight>(),
     cursor: [0, 0],
     busy: false,

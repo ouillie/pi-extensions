@@ -471,4 +471,12 @@ void describe('UI grid protocol', () => {
       '  ',
     );
   });
+
+  void it('renders a one-line prompt with cursor before the first Neovim flush', () => {
+    const grid = new NvimGrid();
+    const lines = grid.render(4, true);
+    assert.equal(lines.length, 1);
+    assert.equal(plain(lines[0]!), '    ');
+    assert.ok(lines[0]!.includes(`${CURSOR_MARKER}${renderFakeCursor(' ')}`));
+  });
 });
