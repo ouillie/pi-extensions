@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import type {KeybindingsManager} from '@earendil-works/pi-coding-agent';
-import {matchesKey, type EditorTheme, type TUI} from '@earendil-works/pi-tui';
-import {NvimEditor} from './index.ts';
+import {
+  matchesKey,
+  type EditorComponent,
+  type EditorTheme,
+  type TUI,
+} from '@earendil-works/pi-tui';
+import extension, {NvimEditor} from './index.ts';
 
 /**
  * A location in the prompt buffer.
@@ -1030,5 +1035,87 @@ void describe('Input ordering', () => {
     } finally {
       editor.dispose();
     }
+  });
+});
+
+void describe('Process lifecycle', () => {
+  void it('terminates Neovim promptly even while blocked waiting for a key', async () => {
+    const editor = testEditor();
+    try {
+      editor.setText('abc');
+      await settle(editor);
+      editor.handleInput('\x1b');
+      editor.handleInput('r');
+      await settle(editor);
+      const state = (await editor['nvim'].call('nvim_get_mode', [])) as {
+        blocking: boolean;
+      };
+      assert.equal(state.blocking, true);
+
+      const proc = editor['nvim']['process'];
+      const exited = new Promise<boolean>(resolve => {
+        const timer = setTimeout(() => resolve(false), 1000);
+        proc.once('exit', () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      editor.dispose();
+      assert.equal(await exited, true);
+    } finally {
+      editor.dispose();
+    }
+
+    // Immediate disposal during startup and subsequent input must not throw.
+    const immediate = testEditor();
+    immediate.dispose();
+    immediate.handleInput('x');
+    await settle(immediate);
+  });
+
+  void it('disposes the previous editor when the factory is re-invoked', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    let factory:
+      | ((
+          tui: TUI,
+          theme: EditorTheme,
+          kb: KeybindingsManager,
+        ) => EditorComponent)
+      | undefined;
+    extension({
+      on: (event: string, handler: (...args: unknown[]) => void) => {
+        handlers.set(event, handler);
+      },
+    } as never);
+    const ctx = {
+      mode: 'tui',
+      ui: {
+        notify() {},
+        setEditorComponent(next: typeof factory) {
+          factory = next;
+        },
+      },
+    };
+    handlers.get('session_start')!({}, ctx);
+
+    const tui = {terminal: {columns: 80, rows: 24}, requestRender() {}} as TUI;
+    const theme = {borderColor: (s: string) => s} as EditorTheme;
+    const kb = {matches: () => false} as unknown as KeybindingsManager;
+
+    const first = factory!(tui, theme, kb) as NvimEditor;
+    const firstProc = first['nvim']['process'];
+    const firstExited = new Promise<void>(resolve =>
+      firstProc.once('exit', () => resolve()),
+    );
+    const second = factory!(tui, theme, kb) as NvimEditor;
+    await firstExited;
+
+    const secondProc = second['nvim']['process'];
+    const secondExited = new Promise<void>(resolve =>
+      secondProc.once('exit', () => resolve()),
+    );
+    handlers.get('session_shutdown')!({}, ctx);
+    await secondExited;
+    assert.equal(factory, undefined);
   });
 });

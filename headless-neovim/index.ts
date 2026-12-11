@@ -238,13 +238,15 @@ class Nvim {
     this.process = spawn('nvim', ['--clean', '-n', '--embed'], {
       stdio: 'pipe',
     });
-    void this.readLoop();
+    this.readLoop().catch(() => {});
+    this.process.stdin.on('error', () => {});
     this.process.stderr.on('data', () => {});
     this.process.on('exit', () => {
       for (const p of this.pending.values()) p.reject(new Error('nvim exited'));
       this.pending.clear();
     });
     this.ready = this.init();
+    this.ready.catch(() => {});
   }
 
   private async readLoop() {
@@ -288,6 +290,8 @@ class Nvim {
   }
 
   call(method: string, args: unknown[] = []) {
+    if (this.process.exitCode !== null || this.process.killed)
+      return Promise.reject(new Error('nvim exited'));
     const id = this.id++;
     this.process.stdin.write(encode([0, id, method, args]));
     return new Promise<unknown>((resolve, reject) =>
@@ -482,7 +486,7 @@ class Nvim {
   }
 
   quit() {
-    this.call('nvim_command', ['qa!']).catch(() => {});
+    this.process.kill();
   }
 }
 
@@ -773,12 +777,12 @@ export default function (pi: ExtensionAPI) {
         'pi-headless-neovim: nvim not found on PATH',
         'warning',
       );
-    ctx.ui.setEditorComponent(
-      (tui, theme, kb) =>
-        (editor = new NvimEditor(tui, theme, kb, message =>
-          ctx.ui.notify(message, 'warning'),
-        )),
-    );
+    ctx.ui.setEditorComponent((tui, theme, kb) => {
+      editor?.dispose();
+      return (editor = new NvimEditor(tui, theme, kb, message =>
+        ctx.ui.notify(message, 'warning'),
+      ));
+    });
   });
   pi.on('session_shutdown', (_event, ctx) => {
     editor?.dispose();
