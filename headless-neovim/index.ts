@@ -480,6 +480,8 @@ export class NvimEditor extends CustomEditor {
   private nvim: Nvim;
   private kb: KeybindingsManager;
   private queue = Promise.resolve();
+  private tasks: (() => Promise<unknown> | void)[] = [];
+  private applying = false;
   // Invalidates in-flight input updates if Pi replaces the text before they finish.
   private syncGeneration = 0;
   private nvimSize = '';
@@ -495,36 +497,55 @@ export class NvimEditor extends CustomEditor {
     super(tui, theme, keybindings, {embedWorkingStatus: true});
     this.kb = keybindings;
     this.nvim = new Nvim(warn, () => this.tui.requestRender());
-    void this.enqueue(() =>
-      this.nvim.setText(this.getText(), this.getCursor()),
-    );
+    this.enqueue(() => this.nvim.setText(this.getText(), this.getCursor()));
   }
 
-  private enqueue(action: () => Promise<unknown>) {
-    this.queue = this.queue.then(action).then(
-      () => undefined,
-      () => undefined,
-    );
-    return this.queue;
+  private enqueue(task: () => Promise<unknown> | void) {
+    this.tasks.push(task);
+    if (this.tasks.length > 1) return;
+    const first = task();
+    if (!first && this.tasks.length === 1) {
+      this.tasks.length = 0;
+      return;
+    }
+    this.tasks[0] = () => first;
+    this.queue = (async () => {
+      while (this.tasks.length > 0) {
+        await this.tasks[0]!()?.catch(() => {});
+        this.tasks.shift();
+      }
+    })();
   }
 
   private syncText(text: string, startInsert = false) {
     this.syncGeneration++;
     const cursor = startInsert ? this.getCursor() : undefined;
     if (startInsert) this.mode = 'INSERT';
-    void this.enqueue(() => this.nvim.setText(text, cursor));
+    return this.nvim.setText(text, cursor);
   }
 
   override setAutocompleteProvider(): void {}
 
   override setText(text: string): void {
     super.setText(text);
-    this.syncText(this.getText(), true);
+    const next = this.getText();
+    const cursor = this.getCursor();
+    this.syncGeneration++;
+    this.mode = 'INSERT';
+    const sync = () => this.nvim.setText(next, cursor);
+    if (this.applying) {
+      this.tasks.splice(1, 0, sync);
+    } else {
+      this.tasks.splice(1);
+      this.enqueue(sync);
+    }
   }
 
   override insertTextAtCursor(text: string): void {
-    super.insertTextAtCursor(text);
-    this.syncText(this.getText(), true);
+    this.enqueue(() => {
+      super.insertTextAtCursor(text);
+      return this.syncText(this.getText(), true);
+    });
   }
 
   override handleInput(data: string): void {
@@ -535,7 +556,7 @@ export class NvimEditor extends CustomEditor {
       if (this.lastEscapeTime - previousEscapeTime < DOUBLE_CLICK_DELAY_MS) {
         super.handleInput('\x1b');
       } else {
-        this.processNvim(() => this.nvim.input(data));
+        this.enqueue(() => this.runNvim(() => this.nvim.input(data)));
       }
       return;
     }
@@ -561,12 +582,23 @@ export class NvimEditor extends CustomEditor {
       this.isPasting = false;
       this.nvimPasteBuffer = '';
       if (pasteText.length > 0) {
-        this.processNvim(() => this.nvim.paste(pasteText));
+        this.enqueue(() => this.runNvim(() => this.nvim.paste(pasteText)));
       }
       if (remaining.length > 0) this.handleInput(remaining);
       return;
     }
 
+    this.enqueue(() => {
+      this.applying = true;
+      try {
+        return this.applyInput(data);
+      } finally {
+        this.applying = false;
+      }
+    });
+  }
+
+  private applyInput(data: string): Promise<unknown> | void {
     if (this.onExtensionShortcut?.(data)) return;
 
     // Normally in Vim:
@@ -590,7 +622,7 @@ export class NvimEditor extends CustomEditor {
       if (matchesKey(data, `ctrl+shift+${key}`)) {
         super.handleInput(String.fromCharCode(key.charCodeAt(0) - 96));
         // Pi deletes forward directly in its own buffer rather than calling setText.
-        if (key === 'd') this.syncText(this.getText());
+        if (key === 'd') return this.syncText(this.getText());
         return;
       }
     }
@@ -624,7 +656,7 @@ export class NvimEditor extends CustomEditor {
       const before = this.getText();
       super.handleInput(data);
       if (this.kb.matches(data, 'app.exit') && this.getText() !== before) {
-        this.syncText(this.getText());
+        return this.syncText(this.getText());
       }
       return;
     }
@@ -634,27 +666,24 @@ export class NvimEditor extends CustomEditor {
       (this.mode === 'NORMAL' || this.mode === 'INSERT')
     ) {
       super.handleInput(data);
-      this.syncText(this.getText(), true);
-      return;
+      return this.syncText(this.getText(), true);
     }
-    this.processNvim(() => this.nvim.input(data));
+    return this.runNvim(() => this.nvim.input(data));
   }
 
-  private processNvim(f: () => Promise<Mode | undefined>) {
+  private async runNvim(f: () => Promise<Mode | undefined>) {
     const generation = this.syncGeneration;
-    void this.enqueue(async () => {
-      const mode = await f();
-      if (!mode || generation !== this.syncGeneration) return;
-      this.mode = mode;
-      const text = this.nvim.lines.join('\n');
-      const changed = this.getText() !== text;
-      // Pi is a submission/shortcut bridge, not a second editor of Neovim's text.
-      // Its setText() would normalize tabs and build a redundant undo history.
-      this.piEditor.state.lines = this.nvim.lines.slice();
-      this.moveCursorTo(this.nvim.cursor[0]!, this.nvim.cursor[1]!);
-      if (changed) this.onChange?.(text);
-      this.tui.requestRender();
-    });
+    const mode = await f();
+    if (!mode || generation !== this.syncGeneration) return;
+    this.mode = mode;
+    const text = this.nvim.lines.join('\n');
+    const changed = this.getText() !== text;
+    // Pi is a submission/shortcut bridge, not a second editor of Neovim's text.
+    // Its setText() would normalize tabs and build a redundant undo history.
+    this.piEditor.state.lines = this.nvim.lines.slice();
+    this.moveCursorTo(this.nvim.cursor[0]!, this.nvim.cursor[1]!);
+    if (changed) this.onChange?.(text);
+    this.tui.requestRender();
   }
 
   /** The private Pi bridge is isolated here; no Pi text-layout internals are used. */
@@ -689,7 +718,7 @@ export class NvimEditor extends CustomEditor {
       const col =
         Math.max(0, Math.min(contentWidth - 1, event.x - padding)) +
         this.nvim.grid.leftColumn(contentWidth);
-      this.processNvim(() => this.nvim.click(event.y - 1, col));
+      this.enqueue(() => this.runNvim(() => this.nvim.click(event.y - 1, col)));
     }
     return {handled: true, focus: true};
   }

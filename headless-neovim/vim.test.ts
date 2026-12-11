@@ -905,3 +905,64 @@ void describe('Cursor synchronization', () => {
     );
   });
 });
+
+void describe('Input ordering', () => {
+  void it('preserves in-flight keystrokes across Enter and into the next prompt', async () => {
+    const editor = testEditor();
+    const submissions: string[] = [];
+    editor.onSubmit = text => submissions.push(text);
+    editor.onAction('app.message.dequeue', () => editor.setText('queued'));
+    try {
+      await settle(editor);
+      for (const key of 'hi\rok') editor.handleInput(key);
+      await settle(editor);
+      assert.deepEqual(submissions, ['hi']);
+      assert.equal(editor.getText(), 'ok');
+
+      editor.handleInput('!');
+      editor.handleInput('\x1b[1;4A');
+      editor.handleInput('?');
+      await settle(editor);
+      assert.equal(editor.getText(), 'queued?');
+
+      editor.handleInput('z');
+      editor.handleInput('w');
+      editor.setText('first');
+      editor.setText('replaced');
+      await settle(editor);
+      assert.equal(editor.getText(), 'replaced');
+      assert.deepEqual(
+        await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
+        ['replaced'],
+      );
+    } finally {
+      editor.dispose();
+    }
+  });
+
+  void it('orders mode switches before Enter, paste, and Pi shortcuts', async () => {
+    await expectEdit('abc', {line: 0, column: 2}, 'A!\r', submitted('abc!'));
+
+    const editor = testEditor();
+    const submissions: string[] = [];
+    let toggles = 0;
+    editor.onSubmit = text => submissions.push(text);
+    editor.onAction('app.tools.expand', () => toggles++);
+    try {
+      await settle(editor);
+      editor.handleInput('\x1b');
+      editor.handleInput('\x0f');
+      await settle(editor);
+      assert.equal(toggles, 0);
+
+      editor.handleInput('i');
+      editor.handleInput('\x0f');
+      editor.handleInput('\x1b[200~pasted\x1b[201~\r');
+      await settle(editor);
+      assert.equal(toggles, 1);
+      assert.deepEqual(submissions, ['pasted']);
+    } finally {
+      editor.dispose();
+    }
+  });
+});
