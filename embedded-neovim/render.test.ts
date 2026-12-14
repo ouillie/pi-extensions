@@ -3,11 +3,11 @@ import {describe, it} from 'node:test';
 import type {KeybindingsManager} from '@earendil-works/pi-coding-agent';
 import {
   CURSOR_MARKER,
+  KeybindingsManager as TuiKeybindingsManager,
   renderFakeCursor,
   stripTerminalSequences,
+  TUI_KEYBINDINGS,
   visibleWidth,
-  type AutocompleteProvider,
-  type Editor,
   type EditorTheme,
   type TUI,
   type TuiMouseEvent,
@@ -59,11 +59,16 @@ async function withEditor(
     terminal: {columns: 12, rows: 24},
     requestRender() {},
   } as unknown as TUI;
-  const editor = new NvimEditor(tui, theme, {
-    matches: () => false,
-  } as unknown as KeybindingsManager);
+  const editor = new NvimEditor(
+    tui,
+    theme,
+    new TuiKeybindingsManager(TUI_KEYBINDINGS) as unknown as KeybindingsManager,
+  );
   const draw = async (width = 12) => {
     editor.render(width);
+    await editor['queue'];
+    await (editor as unknown as {autocompleteRequestTask: Promise<void>})
+      .autocompleteRequestTask;
     await editor['queue'];
     // Complete Neovim's redraw before inspecting the published frame.
     await editor['nvim'].call('nvim_command', ['redraw']);
@@ -293,22 +298,42 @@ void describe('Neovim rendering', () => {
     });
   });
 
-  void it('ignores Pi autocomplete providers', async () => {
-    await withEditor('/modx', async (editor, draw) => {
-      (editor as Editor).setAutocompleteProvider({
-        getSuggestions: async () => ({
-          items: [{value: 'model', label: 'model'}],
-          prefix: '/mod',
+  void it('renders united Pi and Neovim autocomplete suggestions', async () => {
+    await withEditor('alpha ', async (editor, draw) => {
+      editor.setPaddingX(2);
+      editor.setAutocompleteProvider({
+        getSuggestions: async (_lines, _line, col) => ({
+          items: [{value: 'alembic.ini', label: 'alembic.ini'}],
+          prefix: 'alpha al'.slice(6, col),
         }),
-        applyCompletion: () => ({
-          lines: ['/model'],
-          cursorLine: 0,
-          cursorCol: 6,
+        applyCompletion: (lines, line, col, item, prefix) => ({
+          lines: [
+            lines[0]!.slice(0, col - prefix.length) +
+              item.value +
+              lines[0]!.slice(col),
+          ],
+          cursorLine: line,
+          cursorCol: col - prefix.length + item.value.length,
         }),
-      } as AutocompleteProvider);
-      await keys(editor, '\x1b04li\x04');
-      assert.equal((await draw(30)).length, 3);
+      });
+      await keys(editor, 'al\t');
+      const lines = await draw(24);
+      assert.equal(editor.isShowingAutocomplete(), true);
+      assert.equal(editor.capturesViewportInput, true);
+      assert.equal(lines.length, 5);
+      assert.ok(lines.every(line => visibleWidth(line) === 24));
+      assert.match(plain(lines[3]!), /^\s{2}→ alembic\.ini\s+$/);
+      assert.match(plain(lines[4]!), /^\s{4}alpha\s+$/);
+
+      await keys(editor, '\x0e\t');
+      const after = await draw(24);
       assert.equal(editor.isShowingAutocomplete(), false);
+      assert.equal(editor.getText(), 'alpha alpha');
+      assert.equal(after.length, 3);
+      assert.deepEqual(
+        await editor['nvim'].call('nvim_buf_get_lines', [0, 0, -1, true]),
+        ['alpha alpha'],
+      );
     });
   });
 

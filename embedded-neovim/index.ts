@@ -12,10 +12,13 @@ import {
 import {
   CURSOR_MARKER,
   decodePrintableKey,
+  getSelectPageIndex,
   matchesKey,
   parseKey,
   renderFakeCursor,
   truncateToWidth,
+  visibleWidth,
+  type AutocompleteProvider,
   type EditorTheme,
   type TUI,
   type TuiMouseEvent,
@@ -24,6 +27,12 @@ import {
 
 /** Mirror the hard-coded 500ms ceiling Pi uses for the double-click latency. */
 const DOUBLE_CLICK_DELAY_MS = 500;
+
+/**
+ * Cap how many recent prompts feed keyword completion
+ * so suggestions stay relevant without unbounded RPC payloads.
+ */
+const COMPLETION_HISTORY_LIMIT = 10;
 
 /** Return true if there is an invocable program called `nvim` on the PATH. */
 function hasNvim() {
@@ -438,6 +447,41 @@ class Nvim {
     return this.syncMode();
   }
 
+  /**
+   * Extract buffer keywords (`'iskeyword'`) matching Neovim's `<C-n>` pool
+   * without entering `ins-completion` submode or mutating the buffer.
+   */
+  async complete(
+    lines: string[],
+    line: number,
+    col: number,
+    history: string[],
+  ): Promise<[string, string[]]> {
+    try {
+      await this.ready;
+      const byteCol = Buffer.byteLength((lines[line] ?? '').slice(0, col));
+      return (await this.call('nvim_exec_lua', [
+        String.raw`
+          local lines, row, col, history = ...
+          local cur = lines[row] or ''
+          local base = vim.fn.matchstr(cur:sub(1, col), [[\k\+$]])
+          if base == '' then return {'', {}} end
+          local chunks = {vim.fn.substitute(cur:sub(col + 1), [[^\k\+]], '', '')}
+          vim.list_extend(chunks, lines, row + 1, #lines)
+          vim.list_extend(chunks, lines, 1, row - 1)
+          chunks[#chunks + 1] = cur:sub(1, col - #base)
+          vim.list_extend(chunks, history)
+          local pat = [[\<\V]] .. vim.fn.escape(base, [[\]]) .. [[\m\k\+]]
+          local matches = vim.fn.matchstrlist(chunks, pat)
+          return {base, vim.tbl_map(function(m) return m.text end, matches)}
+        `,
+        [lines, line + 1, byteCol, history],
+      ])) as [string, string[]];
+    } catch {
+      return ['', []];
+    }
+  }
+
   private async syncMode(): Promise<Mode | undefined> {
     const {mode, blocking} = (await this.call('nvim_get_mode')) as {
       mode: string;
@@ -587,7 +631,58 @@ export class NvimEditor extends CustomEditor {
     return this.runNvim(() => this.nvim.setText(text, cursor, startInsert));
   }
 
-  override setAutocompleteProvider(): void {}
+  override setAutocompleteProvider(provider: AutocompleteProvider): void {
+    super.setAutocompleteProvider({
+      triggerCharacters: provider.triggerCharacters,
+      shouldTriggerFileCompletion:
+        provider.shouldTriggerFileCompletion?.bind(provider),
+      getSuggestions: async (lines, cursorLine, cursorCol, options) => {
+        const before = (lines[cursorLine] ?? '').slice(0, cursorCol);
+        const suggestions = provider.getSuggestions(
+          lines,
+          cursorLine,
+          cursorCol,
+          options,
+        );
+        if (
+          !options.force ||
+          this.piEditor.isInSlashCommandContext(before) ||
+          /^[@~"]|\//.test(before.match(/\S+$/)?.[0] ?? '')
+        ) {
+          return suggestions;
+        }
+        const [pi, [base, words]] = await Promise.all([
+          suggestions,
+          this.nvim.complete(
+            lines,
+            cursorLine,
+            cursorCol,
+            this.piEditor.history.slice(0, COMPLETION_HISTORY_LIMIT),
+          ),
+        ]);
+        const prefix = pi?.items.length ? pi.prefix : base;
+        if (
+          words.length === 0 ||
+          !prefix.endsWith(base) ||
+          !before.endsWith(prefix)
+        ) {
+          return pi;
+        }
+        const head = prefix.slice(0, prefix.length - base.length);
+        const items = [...(pi?.items ?? [])];
+        const seen = new Set(items.map(item => item.value));
+        for (const w of words) {
+          const value = head + w;
+          if (!seen.has(value)) {
+            seen.add(value);
+            items.push({value, label: w});
+          }
+        }
+        return {prefix, items};
+      },
+      applyCompletion: provider.applyCompletion.bind(provider),
+    });
+  }
 
   override setText(text: string): void {
     super.setText(text);
@@ -619,6 +714,7 @@ export class NvimEditor extends CustomEditor {
       if (this.lastEscapeTime - previousEscapeTime < DOUBLE_CLICK_DELAY_MS) {
         super.handleInput('\x1b');
       } else {
+        this.piEditor.cancelAutocomplete();
         this.enqueue(() => this.runNvim(() => this.nvim.input(data)));
       }
       return;
@@ -645,7 +741,10 @@ export class NvimEditor extends CustomEditor {
       this.isPasting = false;
       this.nvimPasteBuffer = '';
       if (pasteText.length > 0) {
-        this.enqueue(() => this.runNvim(() => this.nvim.paste(pasteText)));
+        this.enqueue(() => {
+          this.piEditor.cancelAutocomplete();
+          return this.runNvim(() => this.nvim.paste(pasteText));
+        });
       }
       if (remaining.length > 0) this.handleInput(remaining);
       return;
@@ -701,6 +800,54 @@ export class NvimEditor extends CustomEditor {
       return;
     }
 
+    if (this.isShowingAutocomplete()) {
+      if (
+        matchesKey(data, 'ctrl+e') ||
+        (!this.kb.matches(data, 'app.clear') &&
+          this.kb.matches(data, 'tui.select.cancel'))
+      ) {
+        this.piEditor.cancelAutocomplete();
+        this.tui.requestRender();
+        return;
+      }
+      const list = this.piEditor.autocompleteList;
+      const count = list?.filteredItems.length ?? 0;
+      const step =
+        matchesKey(data, 'ctrl+p') || this.kb.matches(data, 'tui.select.up')
+          ? -1
+          : matchesKey(data, 'ctrl+n') ||
+              this.kb.matches(data, 'tui.select.down')
+            ? 1
+            : 0;
+      const page = getSelectPageIndex(
+        this.kb,
+        data,
+        list?.selectedIndex ?? 0,
+        count,
+        list?.maxVisible ?? 1,
+      );
+      if (step !== 0 || page !== undefined) {
+        if (list && count > 0) {
+          list.setSelectedIndex(
+            page ?? (list.selectedIndex + step + count) % count,
+          );
+        }
+        this.tui.requestRender();
+        return;
+      }
+      const tab =
+        matchesKey(data, 'ctrl+y') || this.kb.matches(data, 'tui.input.tab');
+      if (tab || this.kb.matches(data, 'tui.select.confirm')) {
+        const outcome = this.confirmAutocomplete();
+        if (outcome === 'submit') {
+          if (tab) this.onChange?.(this.getText());
+          else if (!this.disableSubmit) this.piEditor.submitValue();
+        }
+        if (outcome !== 'none') return this.syncText(this.getText(), true);
+        if (tab) return;
+      }
+    }
+
     if (this.nvim.canSubmit) {
       const {line, col} = this.getCursor();
       const onTop = line === 0 && this.kb.matches(data, 'tui.editor.cursorUp');
@@ -718,6 +865,7 @@ export class NvimEditor extends CustomEditor {
               : 0;
       if (historyDir) {
         const prevIndex = this.piEditor.historyIndex;
+        this.piEditor.cancelAutocomplete();
         this.piEditor.navigateHistory(historyDir);
         if (this.piEditor.historyIndex !== prevIndex) {
           return this.syncText(this.getText(), this.mode === 'INSERT');
@@ -726,6 +874,32 @@ export class NvimEditor extends CustomEditor {
       }
       if (onTop || onBottom) {
         return this.runNvim(() => this.nvim.input(onTop ? '\x1b[H' : '\x1b[F'));
+      }
+
+      if (this.mode === 'INSERT' && this.piEditor.autocompleteProvider) {
+        const ctrlP = matchesKey(data, 'ctrl+p');
+        const before = (this.nvim.lines[line] ?? '').slice(0, col);
+        if (
+          ctrlP ||
+          matchesKey(data, 'ctrl+n') ||
+          (this.kb.matches(data, 'tui.input.tab') &&
+            (this.piEditor.isInSlashCommandContext(before) ||
+              /\S$/.test(before)))
+        ) {
+          const text = this.getText();
+          const generation = this.syncGeneration;
+          this.piEditor.handleTabCompletion();
+          return this.piEditor.autocompleteRequestTask.then(() => {
+            if (generation !== this.syncGeneration) return;
+            if (ctrlP && this.isShowingAutocomplete()) {
+              this.piEditor.autocompleteList?.setSelectedIndex(Infinity);
+              this.tui.requestRender();
+            }
+            if (this.getText() !== text) {
+              return this.syncText(this.getText(), true);
+            }
+          });
+        }
       }
     }
 
@@ -764,10 +938,13 @@ export class NvimEditor extends CustomEditor {
       super.handleInput(data);
       return this.syncText(this.getText(), true);
     }
-    return this.runNvim(() => this.nvim.input(data));
+    return this.runNvim(() => this.nvim.input(data), true);
   }
 
-  private async runNvim(f: () => Promise<Mode | undefined>) {
+  private async runNvim(
+    f: () => Promise<Mode | undefined>,
+    triggerAutocomplete = false,
+  ) {
     const generation = this.syncGeneration;
     const mode = await f();
     if (!mode || generation !== this.syncGeneration) return;
@@ -782,6 +959,26 @@ export class NvimEditor extends CustomEditor {
       this.piEditor.exitHistoryBrowsing();
       this.onChange?.(text);
     }
+    const {line, col} = this.getCursor();
+    const before = (this.nvim.lines[line] ?? '').slice(0, col);
+    const keepForced =
+      !changed ||
+      this.piEditor.autocompleteState !== 'force' ||
+      /\S$/.test(before);
+    if (this.mode === 'INSERT' && this.isShowingAutocomplete() && keepForced) {
+      this.piEditor.updateAutocomplete();
+    } else if (
+      this.mode === 'INSERT' &&
+      !this.isShowingAutocomplete() &&
+      triggerAutocomplete &&
+      changed &&
+      (this.piEditor.isInSlashCommandContext(before) ||
+        this.piEditor.autocompleteTriggerPattern.test(before))
+    ) {
+      this.piEditor.tryTriggerAutocomplete();
+    } else if (this.mode !== 'INSERT' || changed) {
+      this.piEditor.cancelAutocomplete();
+    }
     this.tui.requestRender();
   }
 
@@ -789,9 +986,27 @@ export class NvimEditor extends CustomEditor {
   private get piEditor() {
     return this as unknown as {
       state: {lines: string[]; cursorLine: number; cursorCol: number};
+      history: string[];
       historyIndex: number;
       navigateHistory(direction: 1 | -1): void;
       exitHistoryBrowsing(): void;
+      autocompleteProvider?: AutocompleteProvider;
+      autocompleteState: 'regular' | 'force' | null;
+      autocompleteTriggerPattern: RegExp;
+      autocompleteRequestTask: Promise<void>;
+      autocompleteList?: {
+        filteredItems: unknown[];
+        selectedIndex: number;
+        maxVisible: number;
+        setSelectedIndex(index: number): void;
+        render(width: number): string[];
+      };
+      isInSlashCommandContext(textBeforeCursor: string): boolean;
+      tryTriggerAutocomplete(): void;
+      handleTabCompletion(): void;
+      updateAutocomplete(): void;
+      cancelAutocomplete(): void;
+      submitValue(): void;
     };
   }
 
@@ -838,11 +1053,21 @@ export class NvimEditor extends CustomEditor {
     this.setCursorShape(
       this.focused && this.tui.getShowHardwareCursor?.() ? cursorShape : 0,
     );
+    const pad = ' '.repeat(padding);
     const body = this.nvim.grid
       .render(contentWidth, this.focused)
-      .map(line => ' '.repeat(padding) + line + ' '.repeat(padding));
+      .map(line => pad + line + pad);
     const label = ` ${this.mode} `;
     const bottom = this.renderBottomBorder(width, hiddenBelow);
+    const menu = (
+      this.piEditor.autocompleteList?.render(contentWidth) ?? []
+    ).map(
+      line =>
+        pad +
+        line +
+        ' '.repeat(Math.max(0, contentWidth - visibleWidth(line))) +
+        pad,
+    );
     return [
       this.renderTopBorder(width, hiddenAbove),
       ...body,
@@ -851,6 +1076,7 @@ export class NvimEditor extends CustomEditor {
           label +
           this.borderColor('──')
         : bottom,
+      ...menu,
     ];
   }
 

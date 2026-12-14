@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {describe, it} from 'node:test';
 import type {KeybindingsManager} from '@earendil-works/pi-coding-agent';
 import {
+  CombinedAutocompleteProvider,
+  getKeybindings,
   KeybindingsManager as TuiKeybindingsManager,
   matchesKey,
   TUI_KEYBINDINGS,
@@ -72,6 +77,9 @@ function testEditor(kb?: KeybindingsManager): NvimEditor {
 
 /** Wait for queued Neovim work and snapshot application. */
 async function settle(editor: NvimEditor): Promise<void> {
+  await editor['queue'];
+  await (editor as unknown as {autocompleteRequestTask: Promise<void>})
+    .autocompleteRequestTask;
   await editor['queue'];
 }
 
@@ -1154,6 +1162,255 @@ function tuiKeybindings(userBindings?: KeybindingsConfig): KeybindingsManager {
     userBindings,
   ) as unknown as KeybindingsManager;
 }
+
+void describe('Autocomplete', () => {
+  void it('matches default slash-command completion, arguments, and submission', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-nvim-'));
+    writeFileSync(join(dir, 'alpha.txt'), '');
+    const editor = testEditor(tuiKeybindings());
+    const submissions: string[] = [];
+    const keybindings = getKeybindings();
+    editor.onSubmit = text => {
+      // Slash commands can build UI and read keybinding hints before input handling returns.
+      assert.deepEqual(
+        getKeybindings().getKeys('tui.select.confirm'),
+        keybindings.getKeys('tui.select.confirm'),
+      );
+      submissions.push(text);
+    };
+    editor.setAutocompleteProvider(
+      new CombinedAutocompleteProvider(
+        [
+          {
+            name: 'model',
+            getArgumentCompletions: prefix =>
+              ['claude', 'gemini']
+                .filter(m => m.startsWith(prefix))
+                .map(m => ({value: m, label: m})),
+          },
+          {name: 'open'},
+        ],
+        dir,
+      ),
+    );
+    try {
+      await settle(editor);
+      for (const ch of '/mo') {
+        editor.handleInput(ch);
+        await settle(editor);
+      }
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('\r');
+      await settle(editor);
+      assert.deepEqual(submissions, ['/model']);
+      assert.equal(getKeybindings(), keybindings);
+      assert.equal(editor.getText(), '');
+
+      // Backspacing from a non-matching slash prefix re-opens the menu; Tab inserts `/model `.
+      for (const ch of '/modx\x7f') {
+        editor.handleInput(ch);
+        await settle(editor);
+      }
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('\t');
+      await settle(editor);
+      assert.equal(editor.getText(), '/model ');
+
+      // Slash-command argument completion inserts on Enter without submitting.
+      editor.handleInput('c');
+      await settle(editor);
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('\r');
+      await settle(editor);
+      assert.equal(editor.getText(), '/model claude');
+      assert.equal(submissions.length, 1);
+
+      // Slash lines complete file arguments without buffer-word pollution
+      // and ignore Tab on `/open `.
+      editor.setText('/open \nalpine');
+      await settle(editor);
+      for (const key of ['\x1b', 'ggA', '\t']) {
+        editor.handleInput(key);
+        await settle(editor);
+      }
+      assert.equal(editor.getLines()[0], '/open ');
+      for (const ch of 'a\t') {
+        editor.handleInput(ch);
+        await settle(editor);
+      }
+      assert.equal(editor.getLines()[0], '/open alpha.txt');
+
+      // Lines below line 0 starting with `/` still indent and complete buffer keywords.
+      editor.setText('uniqueword\n/comment ');
+      await settle(editor);
+      for (const ch of '\tuni\t') editor.handleInput(ch);
+      await settle(editor);
+      assert.equal(editor.getLines()[1], '/comment \tuniqueword');
+    } finally {
+      editor.dispose();
+      rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
+  void it('unites Pi file suggestions with Neovim buffer keywords', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-nvim-'));
+    writeFileSync(join(dir, 'alpha.txt'), '');
+    writeFileSync(join(dir, 'foo-all.ts'), '');
+    const editor = testEditor(tuiKeybindings());
+    editor.setAutocompleteProvider(new CombinedAutocompleteProvider([], dir));
+    try {
+      editor.setText('alpine 界é_word al');
+      await settle(editor);
+
+      // Tab unites `alpha.txt` (Pi) and `alpine` (Neovim);
+      // Ctrl-N selects `alpine`, and Ctrl-Y accepts.
+      editor.handleInput('\t');
+      await settle(editor);
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('\x0e');
+      editor.handleInput('\x19');
+      await settle(editor);
+      assert.equal(editor.getText(), 'alpine 界é_word alpine');
+
+      // Single-match Unicode keyword auto-completes on Tab and syncs to Neovim.
+      for (const ch of ' 界é\t!') editor.handleInput(ch);
+      await settle(editor);
+      assert.equal(editor.getText(), 'alpine 界é_word alpine 界é_word!');
+
+      // Prefix alignment merges `foo-all.ts` (prefix `foo-al`) with `alpine` (base `al`).
+      for (const ch of ' foo-al\t') {
+        editor.handleInput(ch);
+        await settle(editor);
+      }
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('\x0e');
+      editor.handleInput('\t');
+      await settle(editor);
+      assert.ok(editor.getText().endsWith(' foo-alpine'));
+
+      // Empty `pi.items` ignores `pi.prefix`, and shorter custom `pi.prefix` stays intact.
+      const base = new CombinedAutocompleteProvider([], dir);
+      editor.setAutocompleteProvider({
+        getSuggestions: async () => ({prefix: '', items: []}),
+        applyCompletion: base.applyCompletion.bind(base),
+      });
+      editor.setText('foo_bar_baz foo_bar');
+      await settle(editor);
+      editor.handleInput('\t');
+      await settle(editor);
+      assert.equal(editor.getText(), 'foo_bar_baz foo_bar_baz');
+
+      editor.setAutocompleteProvider({
+        getSuggestions: async () => ({
+          prefix: 'bar',
+          items: [{value: 'barista', label: 'barista'}],
+        }),
+        applyCompletion: base.applyCompletion.bind(base),
+      });
+      editor.setText('foo_bar_baz foo_bar');
+      await settle(editor);
+      editor.handleInput('\t');
+      await settle(editor);
+      assert.equal(editor.getText(), 'foo_bar_baz foo_barista');
+
+      // Only the 10 most recent history entries contribute keyword completions.
+      editor.setAutocompleteProvider(base);
+      editor.addToHistory('stale_keyword');
+      for (let i = 0; i < 10; i++) editor.addToHistory(`recent_keyword_${i}`);
+      editor.setText('stale_k');
+      await settle(editor);
+      editor.handleInput('\t');
+      await settle(editor);
+      assert.equal(editor.getText(), 'stale_k');
+
+      editor.setText('recent_keyword_0');
+      await settle(editor);
+      for (const ch of ['\x7f', '\t']) {
+        editor.handleInput(ch);
+        await settle(editor);
+      }
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('\t');
+      await settle(editor);
+      assert.equal(editor.getText(), 'recent_keyword_9');
+    } finally {
+      editor.dispose();
+      rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
+  void it('supports Ctrl-N/Ctrl-P/Ctrl-E, Tab indentation, and Esc cancellation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-nvim-'));
+    const editor = testEditor(tuiKeybindings());
+    let interrupts = 0;
+    editor.onEscape = () => interrupts++;
+    editor.setAutocompleteProvider(new CombinedAutocompleteProvider([], dir));
+    try {
+      await settle(editor);
+      // Tab at start of line or after whitespace inserts a literal tab instead of completing.
+      editor.handleInput('\t');
+      await settle(editor);
+      assert.equal(editor.getText(), '\t');
+      assert.equal(editor.isShowingAutocomplete(), false);
+
+      editor.setText('alpha alpine al');
+      await settle(editor);
+      // Ctrl-P opens completion starting from the last item (`alpine`);
+      // Ctrl-E cancels in Insert mode.
+      editor.handleInput('\x10');
+      await settle(editor);
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('\x19');
+      await settle(editor);
+      assert.equal(editor.getText(), 'alpha alpine alpine');
+
+      editor.setText('alpha alpine al');
+      await settle(editor);
+      editor.handleInput('\x10');
+      await settle(editor);
+      editor.handleInput('\x05');
+      await settle(editor);
+      assert.equal(editor.isShowingAutocomplete(), false);
+      editor.handleInput('p');
+      await settle(editor);
+      assert.equal(editor.getText(), 'alpha alpine alp');
+
+      // Typing a non-keyword character closes forced completion instead of matching empty base.
+      editor.handleInput('\x0e');
+      await settle(editor);
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('(');
+      await settle(editor);
+      assert.equal(editor.isShowingAutocomplete(), false);
+
+      // Same-line forward wrap prefers words after the cursor over words before it.
+      editor.setText('al_before al al_after');
+      await settle(editor);
+      for (const key of ['\x1b', '011la', '\x0e\x19']) {
+        for (const ch of key) editor.handleInput(ch);
+        await settle(editor);
+      }
+      assert.equal(editor.getText(), 'al_before al_after al_after');
+
+      // Single Esc cancels the menu and enters Normal mode; rapid second Esc interrupts Pi.
+      editor.setText('alpha alpine al');
+      await settle(editor);
+      editor.handleInput('\x0e');
+      await settle(editor);
+      assert.equal(editor.isShowingAutocomplete(), true);
+      editor.handleInput('\x1b');
+      await settle(editor);
+      assert.equal(editor.isShowingAutocomplete(), false);
+      assert.equal(editor['mode'], 'NORMAL');
+      assert.equal(interrupts, 0);
+      editor.handleInput('\x1b');
+      assert.equal(interrupts, 1);
+    } finally {
+      editor.dispose();
+      rmSync(dir, {recursive: true, force: true});
+    }
+  });
+});
 
 void describe('Prompt history', () => {
   void it('browses history at logical line boundaries and resets on edit', async () => {
