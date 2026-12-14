@@ -325,7 +325,7 @@ class Nvim {
     await this.call('nvim_exec2', [
       [
         'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
-          'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
+          'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 shortmess+=I ' +
           'wrap linebreak breakindent& showbreak= fillchars=eob:\\  scrolloff=0 ' +
           'guicursor+=a:blinkon500-blinkoff500',
         // Use the terminal's default 16-color palette
@@ -415,21 +415,22 @@ class Nvim {
     await this.call('nvim_buf_attach', [0, false, {}]);
   }
 
-  async setText(text: string, cursor?: {line: number; col: number}) {
+  async setText(
+    text: string,
+    cursor: {line: number; col: number},
+    insert = true,
+  ) {
     const lines = text.split('\n');
+    const line = lines[cursor.line] ?? '';
     await this.ready;
     // Cancel any pending command or submode by sending Escape before using deferred APIs.
-    if (!cursor) await this.syncMode();
-    if (cursor || !this.canSubmit) {
-      await this.call('nvim_input', ['\x1b']);
-    }
+    await this.call('nvim_input', ['\x1b']);
     await this.call('nvim_buf_set_lines', [0, 0, -1, true, lines]);
-    if (cursor) {
-      const line = lines[cursor.line] ?? '';
-      await this.call('nvim_win_set_cursor', [
-        0,
-        [cursor.line + 1, Buffer.byteLength(line.slice(0, cursor.col))],
-      ]);
+    await this.call('nvim_win_set_cursor', [
+      0,
+      [cursor.line + 1, Buffer.byteLength(line.slice(0, cursor.col))],
+    ]);
+    if (insert) {
       await this.call('nvim_command', [
         cursor.col < line.length ? 'startinsert' : 'startinsert!',
       ]);
@@ -581,9 +582,9 @@ export class NvimEditor extends CustomEditor {
 
   private syncText(text: string, startInsert = false) {
     this.syncGeneration++;
-    const cursor = startInsert ? this.getCursor() : undefined;
+    const cursor = this.getCursor();
     if (startInsert) this.mode = 'INSERT';
-    return this.runNvim(() => this.nvim.setText(text, cursor));
+    return this.runNvim(() => this.nvim.setText(text, cursor, startInsert));
   }
 
   override setAutocompleteProvider(): void {}
@@ -688,7 +689,8 @@ export class NvimEditor extends CustomEditor {
         this.setCursorShape(0);
         super.handleInput(String.fromCharCode(key.charCodeAt(0) - 96));
         // Pi deletes forward directly in its own buffer rather than calling setText.
-        if (key === 'd') return this.syncText(this.getText());
+        if (key === 'd')
+          return this.syncText(this.getText(), this.mode === 'INSERT');
         return;
       }
     }
@@ -698,6 +700,35 @@ export class NvimEditor extends CustomEditor {
       super.handleInput('\x1b[1;3A');
       return;
     }
+
+    if (this.nvim.canSubmit) {
+      const {line, col} = this.getCursor();
+      const onTop = line === 0 && this.kb.matches(data, 'tui.editor.cursorUp');
+      const onBottom =
+        line === this.nvim.lines.length - 1 &&
+        this.kb.matches(data, 'tui.editor.cursorDown');
+      const historyDir = this.kb.matches(data, 'tui.editor.historyPrevious')
+        ? -1
+        : this.kb.matches(data, 'tui.editor.historyNext')
+          ? 1
+          : onTop && (col === 0 || this.piEditor.historyIndex > -1)
+            ? -1
+            : onBottom && this.piEditor.historyIndex > -1
+              ? 1
+              : 0;
+      if (historyDir) {
+        const prevIndex = this.piEditor.historyIndex;
+        this.piEditor.navigateHistory(historyDir);
+        if (this.piEditor.historyIndex !== prevIndex) {
+          return this.syncText(this.getText(), this.mode === 'INSERT');
+        }
+        return;
+      }
+      if (onTop || onBottom) {
+        return this.runNvim(() => this.nvim.input(onTop ? '\x1b[H' : '\x1b[F'));
+      }
+    }
+
     const reservedForNvim =
       (this.mode !== 'INSERT' && this.mode !== 'NORMAL') ||
       matchesKey(data, 'ctrl+p') ||
@@ -722,8 +753,8 @@ export class NvimEditor extends CustomEditor {
       const before = this.getText();
       this.setCursorShape(0);
       super.handleInput(data);
-      if (this.kb.matches(data, 'app.exit') && this.getText() !== before) {
-        return this.syncText(this.getText());
+      if (this.getText() !== before) {
+        return this.syncText(this.getText(), this.mode === 'INSERT');
       }
       return;
     }
@@ -747,7 +778,10 @@ export class NvimEditor extends CustomEditor {
     // Its setText() would normalize tabs and build a redundant undo history.
     this.piEditor.state.lines = this.nvim.lines.slice();
     this.moveCursorTo(this.nvim.cursor[0]!, this.nvim.cursor[1]!);
-    if (changed) this.onChange?.(text);
+    if (changed) {
+      this.piEditor.exitHistoryBrowsing();
+      this.onChange?.(text);
+    }
     this.tui.requestRender();
   }
 
@@ -755,6 +789,9 @@ export class NvimEditor extends CustomEditor {
   private get piEditor() {
     return this as unknown as {
       state: {lines: string[]; cursorLine: number; cursorCol: number};
+      historyIndex: number;
+      navigateHistory(direction: 1 | -1): void;
+      exitHistoryBrowsing(): void;
     };
   }
 

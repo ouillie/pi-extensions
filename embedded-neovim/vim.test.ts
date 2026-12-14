@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import type {KeybindingsManager} from '@earendil-works/pi-coding-agent';
 import {
+  KeybindingsManager as TuiKeybindingsManager,
   matchesKey,
+  TUI_KEYBINDINGS,
   type EditorComponent,
   type EditorTheme,
+  type KeybindingsConfig,
   type TUI,
 } from '@earendil-works/pi-tui';
 import extension, {NvimEditor} from './index.ts';
@@ -31,7 +34,7 @@ const piShortcuts = [
 ] as const;
 
 /** Return an {@link NvimEditor} sufficient for use in tests. */
-function testEditor(): NvimEditor {
+function testEditor(kb?: KeybindingsManager): NvimEditor {
   // Provide minimal fakes to the `NvimEditor` constructor
   // in order to test that its contents can be edited as expected.
   const tui = {
@@ -50,17 +53,19 @@ function testEditor(): NvimEditor {
     },
   };
 
-  const keybindings = {
-    matches: (data: string, action: string) =>
-      (action === 'app.exit' && matchesKey(data, 'ctrl+d')) ||
-      (action === 'app.message.dequeue' &&
-        (matchesKey(data, 'alt+up') || matchesKey(data, 'alt+q'))) ||
-      (action === 'app.message.followUp' && matchesKey(data, 'alt+enter')) ||
-      (action === 'app.thinking.cycle' && matchesKey(data, 'shift+tab')) ||
-      piShortcuts.some(
-        ([key, id]) => action === id && matchesKey(data, `ctrl+${key}`),
-      ),
-  } as unknown as KeybindingsManager;
+  const keybindings =
+    kb ??
+    ({
+      matches: (data: string, action: string) =>
+        (action === 'app.exit' && matchesKey(data, 'ctrl+d')) ||
+        (action === 'app.message.dequeue' &&
+          (matchesKey(data, 'alt+up') || matchesKey(data, 'alt+q'))) ||
+        (action === 'app.message.followUp' && matchesKey(data, 'alt+enter')) ||
+        (action === 'app.thinking.cycle' && matchesKey(data, 'shift+tab')) ||
+        piShortcuts.some(
+          ([key, id]) => action === id && matchesKey(data, `ctrl+${key}`),
+        ),
+    } as unknown as KeybindingsManager);
 
   return new NvimEditor(tui, theme, keybindings);
 }
@@ -1135,5 +1140,97 @@ void describe('Process lifecycle', () => {
     handlers.get('session_shutdown')!({}, ctx);
     await secondExited;
     assert.equal(factory, undefined);
+  });
+});
+
+function tuiKeybindings(userBindings?: KeybindingsConfig): KeybindingsManager {
+  return new TuiKeybindingsManager(
+    {
+      ...TUI_KEYBINDINGS,
+      'app.interrupt': {defaultKeys: 'escape'},
+      'app.clear': {defaultKeys: 'ctrl+c'},
+      'app.exit': {defaultKeys: 'ctrl+d'},
+    },
+    userBindings,
+  ) as unknown as KeybindingsManager;
+}
+
+void describe('Prompt history', () => {
+  void it('browses history at logical line boundaries and resets on edit', async () => {
+    const editor = testEditor(
+      tuiKeybindings({
+        'tui.editor.historyPrevious': 'ctrl+up',
+        'tui.editor.historyNext': 'ctrl+down',
+      }),
+    );
+    const wrapped = 'a'.repeat(40);
+    try {
+      editor.render(16);
+      editor.addToHistory(wrapped);
+      editor.addToHistory('multi 1\nmulti 2');
+      editor.setText('draft');
+      await settle(editor);
+
+      // First Up on a non-empty top line jumps to column 0; second Up enters history.
+      editor.handleInput('\x1b[A');
+      await settle(editor);
+      assert.equal(editor.getText(), 'draft');
+      assert.deepEqual(editor.getCursor(), {line: 0, col: 0});
+      editor.handleInput('\x1b[A');
+      await settle(editor);
+      assert.equal(editor.getText(), 'multi 1\nmulti 2');
+
+      // Up again reaches a soft-wrapped single-line entry; Down exits it without getting trapped.
+      editor.handleInput('\x1b[A');
+      await settle(editor);
+      assert.equal(editor.getText(), wrapped);
+      editor.handleInput('\x1b[B');
+      await settle(editor);
+      assert.equal(editor.getText(), 'multi 1\nmulti 2');
+
+      // Up inside `multi 1\nmulti 2` moves within the buffer first before stepping history.
+      editor.handleInput('\x1b[A');
+      await settle(editor);
+      assert.equal(editor.getText(), 'multi 1\nmulti 2');
+      editor.handleInput('\x1b[B');
+      await settle(editor);
+      assert.equal(editor.getText(), 'multi 1\nmulti 2');
+
+      // Down on the last line restores `draft` at column 0; Down again jumps to line end.
+      editor.handleInput('\x1b[B');
+      await settle(editor);
+      assert.equal(editor.getText(), 'draft');
+      assert.deepEqual(editor.getCursor(), {line: 0, col: 0});
+      editor.handleInput('\x1b[B');
+      await settle(editor);
+      assert.deepEqual(editor.getCursor(), {line: 0, col: 5});
+
+      // Navigating to an entry identical to the draft still moves Neovim's cursor to column 0.
+      editor.setText('multi 1\nmulti 2');
+      await settle(editor);
+      editor.handleInput('\x1b[1;5A');
+      await settle(editor);
+      assert.deepEqual(editor.getCursor(), {line: 0, col: 0});
+      editor.handleInput('\x1b[1;5B');
+      await settle(editor);
+      assert.deepEqual(editor.getCursor(), {line: 1, col: 7});
+
+      // Explicit history bindings work in Normal mode while keeping Normal mode active.
+      editor.handleInput('\x1b');
+      await settle(editor);
+      editor.handleInput('\x1b[1;5A');
+      await settle(editor);
+      assert.equal(editor.getText(), 'multi 1\nmulti 2');
+      assert.equal(editor['mode'], 'NORMAL');
+
+      // Editing resets history navigation so Down does not overwrite the edited buffer.
+      editor.handleInput('x');
+      await settle(editor);
+      editor.handleInput('\x1b[1;5B');
+      await settle(editor);
+      assert.equal(editor.getText(), 'ulti 1\nmulti 2');
+    } finally {
+      editor.dispose();
+    }
   });
 });
