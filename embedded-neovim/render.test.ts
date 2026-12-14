@@ -389,6 +389,58 @@ void describe('Neovim rendering', () => {
       assert.ok(lines.every(line => !line.includes('38;2;')));
     });
   });
+
+  void it('syncs Neovim cursor shapes and resets on blur or dispose', async () => {
+    const writes: string[] = [];
+    let hardware = false;
+    const tui = {
+      terminal: {columns: 12, rows: 24, write: (s: string) => writes.push(s)},
+      getShowHardwareCursor: () => hardware,
+      requestRender() {},
+    } as unknown as TUI;
+    const editor = new NvimEditor(tui, theme, {
+      matches: () => false,
+    } as unknown as KeybindingsManager);
+    const draw = async () => {
+      await editor['queue'];
+      await editor['nvim'].call('nvim_command', ['redraw']);
+      await editor['nvim'].call('nvim_eval', ['1']);
+      editor.render(12);
+    };
+    try {
+      editor.focused = true;
+      await draw();
+      assert.deepEqual(writes, []);
+
+      hardware = true;
+      await draw();
+      assert.deepEqual(writes, ['\x1b[5 q']);
+
+      await keys(editor, '\x1b');
+      await draw();
+      assert.deepEqual(writes, ['\x1b[5 q', '\x1b[1 q']);
+
+      await keys(editor, 'R');
+      await draw();
+      assert.deepEqual(writes, ['\x1b[5 q', '\x1b[1 q', '\x1b[3 q']);
+
+      // Blurring resets immediately even if Pi removes the editor before rendering.
+      editor.focused = false;
+      assert.deepEqual(writes, [
+        '\x1b[5 q',
+        '\x1b[1 q',
+        '\x1b[3 q',
+        '\x1b[0 q',
+      ]);
+
+      editor.focused = true;
+      await draw();
+      assert.deepEqual(writes.at(-1), '\x1b[3 q');
+    } finally {
+      editor.dispose();
+    }
+    assert.equal(writes.at(-1), '\x1b[0 q');
+  });
 });
 
 void describe('UI grid protocol', () => {

@@ -41,6 +41,8 @@ export class NvimGrid {
   private cells: Cell[][] = [[[' ', 0]]];
   private highlights = new Map<number, Highlight>();
   private cursor = [0, 0];
+  private cursorShapes: number[] = [];
+  private modeIdx = 0;
   private busy = false;
   private hiddenAbove = 0;
   private hiddenBelow = 0;
@@ -49,6 +51,7 @@ export class NvimGrid {
     cells: [[[' ', 0]]] as Cell[][],
     highlights: new Map<number, Highlight>(),
     cursor: [0, 0],
+    cursorShape: 0,
     busy: false,
     hiddenAbove: 0,
     hiddenBelow: 0,
@@ -141,6 +144,26 @@ export class NvimGrid {
             this.hiddenBelow = Math.max(0, count! - bottom!);
             break;
           }
+          case 'mode_info_set': {
+            const [enabled, infos] = args as [
+              boolean,
+              {
+                cursor_shape?: 'block' | 'horizontal' | 'vertical';
+                blinkon?: number;
+                blinkoff?: number;
+              }[],
+            ];
+            this.cursorShapes = enabled
+              ? infos.map(({cursor_shape: s, blinkon, blinkoff}) => {
+                  const shape = s && {block: 1, horizontal: 3, vertical: 5}[s];
+                  return shape ? shape + (blinkon && blinkoff ? 0 : 1) : 0;
+                })
+              : [];
+            break;
+          }
+          case 'mode_change':
+            this.modeIdx = (args as [string, number])[1];
+            break;
           case 'grid_cursor_goto':
             this.cursor = (args as number[]).slice(1, 3);
             break;
@@ -160,6 +183,7 @@ export class NvimGrid {
               cells: this.cells.slice(0, end).map(row => row.slice()),
               highlights: new Map(this.highlights),
               cursor: this.cursor,
+              cursorShape: this.cursorShapes[this.modeIdx] ?? 0,
               busy: this.busy,
               hiddenAbove: this.hiddenAbove,
               hiddenBelow: this.hiddenBelow,
@@ -302,7 +326,8 @@ class Nvim {
       [
         'set noswapfile undofile& viminfo= shada= virtualedit=block selection=inclusive ' +
           'laststatus=0 showtabline=0 noshowmode noruler noshowcmd cmdheight=0 ' +
-          'wrap linebreak breakindent& showbreak= fillchars=eob:\\  scrolloff=0',
+          'wrap linebreak breakindent& showbreak= fillchars=eob:\\  scrolloff=0 ' +
+          'guicursor+=a:blinkon500-blinkoff500',
         // Use the terminal's default 16-color palette
         // to seamlessly adapt to light / dark terminal color schemes.
         'highlight Visual ctermfg=NONE ctermbg=NONE cterm=reverse',
@@ -507,6 +532,7 @@ export class NvimEditor extends CustomEditor {
   // Invalidates in-flight input updates if Pi replaces the text before they finish.
   private syncGeneration = 0;
   private nvimSize = '';
+  private cursorShape = 0;
   private isPasting = false;
   private nvimPasteBuffer = '';
 
@@ -518,8 +544,22 @@ export class NvimEditor extends CustomEditor {
   ) {
     super(tui, theme, keybindings, {embedWorkingStatus: true});
     this.kb = keybindings;
+    let focused = this.focused;
+    Object.defineProperty(this, 'focused', {
+      get: () => focused,
+      set: (value: boolean) => {
+        focused = value;
+        if (!value) this.setCursorShape(0);
+      },
+    });
     this.nvim = new Nvim(warn, () => this.tui.requestRender());
     this.enqueue(() => this.nvim.setText(this.getText(), this.getCursor()));
+  }
+
+  private setCursorShape(shape: number) {
+    if (shape === this.cursorShape) return;
+    this.cursorShape = shape;
+    this.tui.terminal.write?.(`\x1b[${shape} q`);
   }
 
   private enqueue(task: () => Promise<unknown> | void) {
@@ -621,7 +661,10 @@ export class NvimEditor extends CustomEditor {
   }
 
   private applyInput(data: string): Promise<unknown> | void {
-    if (this.onExtensionShortcut?.(data)) return;
+    if (this.onExtensionShortcut?.(data)) {
+      this.setCursorShape(0);
+      return;
+    }
 
     // Normally in Vim:
     // - Ctrl+o:
@@ -642,6 +685,7 @@ export class NvimEditor extends CustomEditor {
     const vimCtrl = ['o', 't', 'l', 'g', 'x', 'z', 'c', 'v', 'd'] as const;
     for (const key of vimCtrl) {
       if (matchesKey(data, `ctrl+shift+${key}`)) {
+        this.setCursorShape(0);
         super.handleInput(String.fromCharCode(key.charCodeAt(0) - 96));
         // Pi deletes forward directly in its own buffer rather than calling setText.
         if (key === 'd') return this.syncText(this.getText());
@@ -676,6 +720,7 @@ export class NvimEditor extends CustomEditor {
       ).some(a => this.kb.matches(data, a))
     ) {
       const before = this.getText();
+      this.setCursorShape(0);
       super.handleInput(data);
       if (this.kb.matches(data, 'app.exit') && this.getText() !== before) {
         return this.syncText(this.getText());
@@ -752,7 +797,10 @@ export class NvimEditor extends CustomEditor {
       this.nvim.resize(contentWidth, height).catch(() => {});
     }
 
-    const {hiddenAbove, hiddenBelow} = this.nvim.grid.frame;
+    const {cursorShape, hiddenAbove, hiddenBelow} = this.nvim.grid.frame;
+    this.setCursorShape(
+      this.focused && this.tui.getShowHardwareCursor?.() ? cursorShape : 0,
+    );
     const body = this.nvim.grid
       .render(contentWidth, this.focused)
       .map(line => ' '.repeat(padding) + line + ' '.repeat(padding));
@@ -770,6 +818,7 @@ export class NvimEditor extends CustomEditor {
   }
 
   dispose() {
+    this.setCursorShape(0);
     this.nvim.quit();
   }
 }
