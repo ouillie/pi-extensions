@@ -1,11 +1,15 @@
 {
   "name": "@ouillie/embedded-neovim",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "A tiny Pi extension using embedded Neovim for Vim keybindings in the prompt editor",
   "license": "MIT-0",
-  "keywords": ["pi-package"],
-  "files": ["index.ts"],
+  "keywords": [
+    "pi-package"
+  ],
+  "files": [
+    "index.ts"
+  ],
   "publishConfig": {
     "access": "public"
   },
